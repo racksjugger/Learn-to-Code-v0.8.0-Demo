@@ -4,7 +4,7 @@ A VS Code extension that turns a coding tutorial video (a YouTube link or a vide
 
 ## Demo
 
-![Learn to Code! demo video: installation, setup and a lesson](demo/learn-to-code-demo.webp)
+![Learn to Code! demo video: installation, setup and a lesson](demo/demo-preview.webp)
 
 Installation, setup and a lesson in 2 minutes (no sound, captions on screen). To pause it or see it sharper, [download the video](https://github.com/racksjugger/Learn-to-Code-v0.8.0-Demo/raw/main/demo/learn-to-code-demo.mp4) (7 MB). The example lesson is built from [“Build this stopwatch with JavaScript!”](https://www.youtube.com/watch?v=d8-LGhKtzRw) by Bro Code.
 
