@@ -2,6 +2,12 @@
 
 A VS Code extension that turns a coding tutorial video (a YouTube link or a video file) into a lesson for beginners. A video that builds a project becomes a **type-along lesson**: you type the project step by step. A video that explains ideas becomes a **concept lesson**: each idea is explained, you type a short example, and you answer questions.
 
+## Demo
+
+[![Play the Learn to Code! demo video](demo/learn-to-code-demo.jpg)](demo/learn-to-code-demo.mp4)
+
+Click the picture to watch installation, setup and a lesson in 2 minutes (no sound, captions on screen). The example lesson is built from [“Build this stopwatch with JavaScript!”](https://www.youtube.com/watch?v=d8-LGhKtzRw) by Bro Code.
+
 ## Install
 
 You need Windows 10 or 11, VS Code 1.103 or newer, and a Claude Pro, Max, Team or Enterprise plan to build lessons. The sample lessons need no plan and no setup.
