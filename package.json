@@ -1,0 +1,171 @@
+{
+  "name": "learn-to-code",
+  "displayName": "Learn to Code!",
+  "description": "Turn a coding tutorial video into a lesson for beginners: type along with the project, or learn its ideas with examples and questions.",
+  "version": "0.8.0",
+  "publisher": "local",
+  "private": true,
+  "engines": {
+    "vscode": "^1.103.0"
+  },
+  "categories": [
+    "Education"
+  ],
+  "main": "./dist/extension.js",
+  "contributes": {
+    "commands": [
+      {
+        "command": "learnToCode.newLesson",
+        "title": "New Lesson",
+        "category": "Learn to Code!"
+      },
+      {
+        "command": "learnToCode.openLessonFile",
+        "title": "Open Lesson",
+        "category": "Learn to Code!"
+      },
+      {
+        "command": "learnToCode.openVideoFile",
+        "title": "Open Video File…",
+        "category": "Learn to Code!"
+      }
+    ],
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "learnToCode",
+          "title": "Learn to Code!",
+          "icon": "resources/learn-to-code.svg"
+        }
+      ]
+    },
+    "views": {
+      "learnToCode": [
+        {
+          "id": "learnToCode.home",
+          "name": "Learn to Code!"
+        }
+      ]
+    },
+    "viewsWelcome": [
+      {
+        "view": "learnToCode.home",
+        "contents": "Turn a coding tutorial video into a lesson you type along with.\n[Open Home](command:learnToCode.newLesson)\n[Open Lesson](command:learnToCode.openLessonFile)\n[Open Video File](command:learnToCode.openVideoFile)"
+      }
+    ],
+    "configuration": {
+      "title": "Learn to Code!",
+      "properties": {
+        "learnToCode.claudePath": {
+          "type": "string",
+          "scope": "machine",
+          "default": "claude",
+          "markdownDescription": "Path to the Claude Code CLI (`claude`). It must be logged in with your subscription."
+        },
+        "learnToCode.agentReachPath": {
+          "type": "string",
+          "scope": "machine",
+          "default": "agent-reach",
+          "markdownDescription": "Path to the Agent Reach CLI (`agent-reach`). Install it from GitHub, not PyPI."
+        },
+        "learnToCode.verifyModel": {
+          "type": "string",
+          "scope": "application",
+          "default": "haiku",
+          "description": "Fast Claude model that checks whether a video is a supported tutorial."
+        },
+        "learnToCode.lessonModel": {
+          "type": "string",
+          "scope": "application",
+          "default": "opus",
+          "description": "Claude model that writes the lesson: opus, sonnet, haiku or a full model name. Also set from Home."
+        },
+        "learnToCode.screenModel": {
+          "type": "string",
+          "scope": "application",
+          "default": "haiku",
+          "description": "Claude model that reads the code shown in video frames."
+        },
+        "learnToCode.openHomeOnStartup": {
+          "type": "boolean",
+          "scope": "application",
+          "default": false,
+          "description": "Open Learn to Code's Home when VS Code starts (not in windows showing a lesson's project folder). The development window (F5) always does."
+        },
+        "learnToCode.projectsFolder": {
+          "type": "string",
+          "scope": "machine",
+          "default": "",
+          "markdownDescription": "Folder for your lesson projects. Empty means `Documents\\Learn to Code`."
+        },
+        "learnToCode.ffmpegPath": {
+          "type": "string",
+          "scope": "machine",
+          "default": "",
+          "markdownDescription": "Path to `ffmpeg` (or its folder). Empty: found on PATH or in winget's install folder."
+        },
+        "learnToCode.whisperPath": {
+          "type": "string",
+          "scope": "machine",
+          "default": "",
+          "markdownDescription": "Path to whisper.cpp's `whisper-cli` (or its folder). Empty: the CUDA build in `%LOCALAPPDATA%\\Programs\\whisper.cpp-cuda` when an NVIDIA GPU is present, else the Vulkan build in `whisper.cpp-vulkan` (any graphics card), else the CPU build in `whisper.cpp`."
+        },
+        "learnToCode.whisperModel": {
+          "type": "string",
+          "scope": "machine",
+          "default": "",
+          "markdownDescription": "Path to a Whisper `ggml-*.bin` model. Empty: the large-v3-turbo model in whisper.cpp's `models` folder."
+        },
+        "learnToCode.ytDlpPath": {
+          "type": "string",
+          "scope": "machine",
+          "default": "",
+          "markdownDescription": "Path to `yt-dlp`, used for temporary audio and video downloads. Empty: the one that comes with Agent Reach."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "build": "node esbuild.mjs && vite build",
+    "build:ext": "node esbuild.mjs",
+    "build:webview": "vite build",
+    "dev:webview": "vite --open /dev.html",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "vscode:prepublish": "node esbuild.mjs --production && vite build",
+    "package": "vsce package --no-dependencies --allow-missing-repository --skip-license",
+    "test-video": "node esbuild.mjs && node dist/make-test-video.js"
+  },
+  "dependencies": {
+    "@codemirror/commands": "^6.8.1",
+    "@codemirror/lang-css": "^6.3.1",
+    "@codemirror/lang-html": "^6.4.9",
+    "@codemirror/lang-javascript": "^6.2.4",
+    "@codemirror/language": "^6.11.0",
+    "@codemirror/state": "^6.5.2",
+    "@codemirror/view": "^6.36.8",
+    "@lezer/highlight": "^1.2.1",
+    "acorn": "^8.14.1",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "zod": "^4.1.12"
+  },
+  "devDependencies": {
+    "@types/node": "^20.17.0",
+    "@types/react": "^18.3.20",
+    "@types/react-dom": "^18.3.6",
+    "@types/vscode": "~1.90.0",
+    "@vitejs/plugin-react": "^4.4.1",
+    "@vscode/vsce": "^2.32.0",
+    "esbuild": "^0.25.4",
+    "typescript": "^5.8.3",
+    "vite": "^6.3.5",
+    "vitest": "^3.2.4"
+  },
+  "overrides": {
+    "cheerio": "1.0.0"
+  },
+  "activationEvents": [
+    "onStartupFinished"
+  ]
+}

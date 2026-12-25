@@ -1,0 +1,15 @@
+node_modules/
+.cache/
+dist/
+# The webview build only; src/media/ is source code and must be committed.
+/media/
+*.vsix
+.env
+# Never commit video, audio or frames.
+*.mp4
+*.webm
+*.mkv
+*.m4a
+frames/
+# The copy for GitHub
+/release/

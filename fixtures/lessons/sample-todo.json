@@ -1,0 +1,286 @@
+{
+  "schemaVersion": 1,
+  "videoId": "sample-todo",
+  "url": "",
+  "title": "To-Do List (sample)",
+  "channel": "Learn to Code sample",
+  "languages": [
+    "html",
+    "css",
+    "javascript"
+  ],
+  "estMinutes": 28,
+  "intro": {
+    "summary": "Build a small to-do list page where you can add tasks and tick them off.",
+    "youWillBuild": "A web page with a text box and a button that adds tasks to a list; clicking a task crosses it out.",
+    "objectives": [
+      "Structure a page with HTML elements",
+      "Style a layout with CSS classes, ids and flexbox",
+      "Find elements with JavaScript",
+      "Respond to clicks with event listeners",
+      "Create new elements and add them to the page"
+    ],
+    "prerequisites": [
+      "How to open a file in your web browser"
+    ]
+  },
+  "confidence": {
+    "overall": 94,
+    "method": "estimate",
+    "breakdown": {
+      "claude": 92,
+      "transcriptCoverage": 95,
+      "lintPassed": true
+    }
+  },
+  "files": [
+    {
+      "path": "index.html",
+      "language": "html"
+    },
+    {
+      "path": "style.css",
+      "language": "css"
+    },
+    {
+      "path": "script.js",
+      "language": "javascript"
+    }
+  ],
+  "steps": [
+    {
+      "id": 1,
+      "type": "new_file",
+      "file": "index.html",
+      "code": "<!DOCTYPE html>\n<html lang=\"en\">\n</html>",
+      "explanation": "Every web page starts like this. <!DOCTYPE html> tells the browser this is a modern web page, and the <html> tags wrap everything else. lang=\"en\" says the page is in English.",
+      "confidence": 95
+    },
+    {
+      "id": 2,
+      "type": "add",
+      "file": "index.html",
+      "anchor": {
+        "afterLine": 2
+      },
+      "code": "<head>\n  <meta charset=\"UTF-8\">\n  <meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\">\n  <title>To-Do List</title>\n  <link rel=\"stylesheet\" href=\"style.css\">\n</head>",
+      "explanation": "The <head> holds information about the page that isn’t shown on it: the character set, how it scales on phones, the title in the browser tab, and a link to the CSS file that will style the page.",
+      "confidence": 89
+    },
+    {
+      "id": 3,
+      "type": "add",
+      "file": "index.html",
+      "anchor": {
+        "afterLine": 8
+      },
+      "code": "<body>\n</body>",
+      "explanation": "The <body> holds everything you see on the page. You’ll fill it in over the next few steps.",
+      "confidence": 95
+    },
+    {
+      "id": 4,
+      "type": "add",
+      "file": "index.html",
+      "anchor": {
+        "afterLine": 9
+      },
+      "code": "  <div class=\"container\">\n    <h1>My To-Do List</h1>\n  </div>",
+      "explanation": "A <div> is a box that groups things. The class \"container\" gives the CSS something to hook onto. Inside it, <h1> is the page’s main heading.",
+      "confidence": 98
+    },
+    {
+      "id": 5,
+      "type": "add",
+      "file": "index.html",
+      "anchor": {
+        "afterLine": 11
+      },
+      "code": "    <div class=\"input-row\">\n      <input type=\"text\" id=\"task-input\" placeholder=\"Add a new task\">\n      <button id=\"add-button\">Add</button>\n    </div>",
+      "explanation": "This row holds a text box for typing a task and a button to add it. The ids let JavaScript find these exact elements later.",
+      "confidence": 98
+    },
+    {
+      "id": 6,
+      "type": "add",
+      "file": "index.html",
+      "anchor": {
+        "afterLine": 15
+      },
+      "code": "    <ul id=\"task-list\"></ul>",
+      "explanation": "<ul> is a bulleted list. It starts empty: JavaScript will add a list item (<li>) for each task.",
+      "confidence": 98
+    },
+    {
+      "id": 7,
+      "type": "add",
+      "file": "index.html",
+      "anchor": {
+        "afterLine": 17
+      },
+      "code": "  <script src=\"script.js\"></script>",
+      "explanation": "This loads your JavaScript file. It goes at the end of the body, so the page’s elements exist before the script looks for them.",
+      "confidence": 95
+    },
+    {
+      "id": 8,
+      "type": "explain",
+      "file": "index.html",
+      "explanation": "Save the file and open index.html in your browser. You’ll see a plain heading, a text box and a button. Next, you’ll style it with CSS.",
+      "confidence": 100
+    },
+    {
+      "id": 9,
+      "type": "new_file",
+      "file": "style.css",
+      "code": "body {\n  font-family: Arial, sans-serif;\n  background: #121418;\n  color: #e6e6e6;\n  color-scheme: dark;\n}\n",
+      "explanation": "This CSS rule styles the whole page: a clean font, a dark background with light text, and color-scheme: dark, which tells the browser to draw the text box and button in dark colors too.",
+      "confidence": 98
+    },
+    {
+      "id": 10,
+      "type": "add",
+      "file": "style.css",
+      "anchor": {
+        "afterLine": 7
+      },
+      "code": ".container {\n  max-width: 400px;\n  margin: 50px auto;\n}\n",
+      "explanation": "This rule styles elements with the class container. max-width keeps the box from getting too wide, and margin: 50px auto centers it with space above.",
+      "confidence": 98
+    },
+    {
+      "id": 11,
+      "type": "add",
+      "file": "style.css",
+      "anchor": {
+        "afterLine": 10
+      },
+      "code": "  padding: 20px;\n  background: #1f2329;\n  border-radius: 8px;",
+      "explanation": "Padding adds space inside the box, a slightly lighter dark background makes it stand out from the page, and border-radius rounds the corners.",
+      "confidence": 98
+    },
+    {
+      "id": 12,
+      "type": "add",
+      "file": "style.css",
+      "anchor": {
+        "afterLine": 15
+      },
+      "code": ".input-row {\n  display: flex;\n  gap: 8px;\n}\n",
+      "explanation": "display: flex puts the text box and the button side by side, and gap adds space between them.",
+      "confidence": 98
+    },
+    {
+      "id": 13,
+      "type": "add",
+      "file": "style.css",
+      "anchor": {
+        "afterLine": 20
+      },
+      "code": "#task-input {\n  flex: 1;\n  padding: 8px;\n}\n",
+      "explanation": "#task-input styles the element whose id is task-input. flex: 1 lets the text box stretch to fill the row.",
+      "confidence": 98
+    },
+    {
+      "id": 14,
+      "type": "add",
+      "file": "style.css",
+      "anchor": {
+        "afterLine": 25
+      },
+      "code": "li.done {\n  text-decoration: line-through;\n  color: gray;\n}",
+      "explanation": "li.done styles list items that have the class done. JavaScript adds that class when you click a task, crossing it out.",
+      "confidence": 58,
+      "confidenceReason": "the color isn’t said aloud"
+    },
+    {
+      "id": 15,
+      "type": "new_file",
+      "file": "script.js",
+      "code": "const input = document.getElementById(\"task-input\");\nconst addButton = document.getElementById(\"add-button\");\nconst list = document.getElementById(\"task-list\");\n",
+      "explanation": "document.getElementById finds an element by its id. Saving each one in a constant lets you use it later without searching again.",
+      "confidence": 98
+    },
+    {
+      "id": 16,
+      "type": "add",
+      "file": "script.js",
+      "anchor": {
+        "afterLine": 4
+      },
+      "code": "function addTask() {\n}\n",
+      "explanation": "A function is a named block of code you can run whenever you want. addTask will run each time the button is clicked.",
+      "confidence": 98
+    },
+    {
+      "id": 17,
+      "type": "add",
+      "file": "script.js",
+      "anchor": {
+        "afterLine": 5
+      },
+      "code": "  const text = input.value.trim();\n  if (text === \"\") {\n    return;\n  }\n",
+      "explanation": "Get the text the user typed, with spaces trimmed off both ends. If it’s empty, return stops the function early, so blank tasks aren’t added.",
+      "confidence": 98
+    },
+    {
+      "id": 18,
+      "type": "add",
+      "file": "script.js",
+      "anchor": {
+        "afterLine": 10
+      },
+      "code": "  const item = document.createElement(\"li\");\n  item.textContent = text;\n",
+      "explanation": "createElement makes a new <li> list item, and textContent puts the task’s text inside it.",
+      "confidence": 98
+    },
+    {
+      "id": 19,
+      "type": "add",
+      "file": "script.js",
+      "anchor": {
+        "afterLine": 13
+      },
+      "code": "  item.addEventListener(\"click\", function () {\n    item.classList.toggle(\"done\");\n  });\n",
+      "explanation": "This makes each task clickable. When clicked, classList.toggle adds the class done, or removes it if it’s already there.",
+      "confidence": 98
+    },
+    {
+      "id": 20,
+      "type": "add",
+      "file": "script.js",
+      "anchor": {
+        "afterLine": 17
+      },
+      "code": "  list.appendChild(item);\n  input.value = \"\";",
+      "explanation": "appendChild adds the new item to the end of the list on the page. Then the text box is cleared for the next task.",
+      "confidence": 98
+    },
+    {
+      "id": 21,
+      "type": "add",
+      "file": "script.js",
+      "anchor": {
+        "afterLine": 21
+      },
+      "code": "addButton.addEventListener(\"click\", addTask);",
+      "explanation": "Finally, connect the button to the function: whenever the button is clicked, addTask runs.",
+      "confidence": 98
+    },
+    {
+      "id": 22,
+      "type": "explain",
+      "file": "script.js",
+      "explanation": "Save everything and refresh the page in your browser. Type a task, click Add, then click the task to cross it out. You built a working to-do list!",
+      "confidence": 100
+    }
+  ],
+  "finalProject": {
+    "index.html": "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n  <meta charset=\"UTF-8\">\n  <meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\">\n  <title>To-Do List</title>\n  <link rel=\"stylesheet\" href=\"style.css\">\n</head>\n<body>\n  <div class=\"container\">\n    <h1>My To-Do List</h1>\n    <div class=\"input-row\">\n      <input type=\"text\" id=\"task-input\" placeholder=\"Add a new task\">\n      <button id=\"add-button\">Add</button>\n    </div>\n    <ul id=\"task-list\"></ul>\n  </div>\n  <script src=\"script.js\"></script>\n</body>\n</html>\n",
+    "style.css": "body {\n  font-family: Arial, sans-serif;\n  background: #121418;\n  color: #e6e6e6;\n  color-scheme: dark;\n}\n\n.container {\n  max-width: 400px;\n  margin: 50px auto;\n  padding: 20px;\n  background: #1f2329;\n  border-radius: 8px;\n}\n\n.input-row {\n  display: flex;\n  gap: 8px;\n}\n\n#task-input {\n  flex: 1;\n  padding: 8px;\n}\n\nli.done {\n  text-decoration: line-through;\n  color: gray;\n}\n",
+    "script.js": "const input = document.getElementById(\"task-input\");\nconst addButton = document.getElementById(\"add-button\");\nconst list = document.getElementById(\"task-list\");\n\nfunction addTask() {\n  const text = input.value.trim();\n  if (text === \"\") {\n    return;\n  }\n\n  const item = document.createElement(\"li\");\n  item.textContent = text;\n\n  item.addEventListener(\"click\", function () {\n    item.classList.toggle(\"done\");\n  });\n\n  list.appendChild(item);\n  input.value = \"\";\n}\n\naddButton.addEventListener(\"click\", addTask);\n"
+  },
+  "warnings": [
+    "This is a hand-made sample lesson for dev mode. It isn’t based on a real video."
+  ]
+}

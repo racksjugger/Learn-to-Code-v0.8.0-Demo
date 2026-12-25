@@ -1,0 +1,333 @@
+{
+  "schemaVersion": 3,
+  "kind": "concepts",
+  "id": "sample-concepts",
+  "source": { "kind": "sample", "name": "sample-concepts" },
+  "title": "CSS Flexbox basics (sample)",
+  "channel": "Learn to Code sample",
+  "durationSec": 0,
+  "model": "",
+  "createdAt": "2026-11-30T00:00:00.000Z",
+  "projects": [
+    {
+      "id": "p1",
+      "title": "CSS Flexbox basics (sample)",
+      "folder": "",
+      "intro": {
+        "summary": "Learn how flexbox lines things up on a page: flex containers, the direction items flow in, and the two properties that spread them out and center them.",
+        "youWillBuild": "A page with three boxes that you line up with flexbox.",
+        "objectives": [
+          "Turn an element into a flex container",
+          "Change the direction flex items line up in",
+          "Spread items out with justify-content",
+          "Center items with align-items"
+        ],
+        "prerequisites": ["Basic HTML tags", "How to write a CSS rule"]
+      },
+      "languages": ["html", "css"],
+      "estMinutes": 15,
+      "files": [
+        { "path": "index.html", "language": "html" },
+        { "path": "style.css", "language": "css" }
+      ],
+      "topics": [
+        { "id": 1, "title": "Flex containers", "note": "Older tutorials use float to put boxes side by side. Flexbox replaced it for most layouts." },
+        { "id": 2, "title": "Flex direction" },
+        { "id": 3, "title": "Justify content" },
+        { "id": 4, "title": "Align items" }
+      ],
+      "steps": [
+        {
+          "id": 1,
+          "type": "explain",
+          "topic": 1,
+          "explanation": "Normally, block elements like div stack on top of each other. Give a parent element display: flex and it becomes a flex container: its children, the flex items, line up side by side in a row. Flexbox rules go on the parent, and they move the children."
+        },
+        {
+          "id": 2,
+          "type": "new_file",
+          "topic": 1,
+          "file": "index.html",
+          "code": "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n  <meta charset=\"UTF-8\">",
+          "explanation": "Start the page: the doctype, the html tag, and the head with its character set."
+        },
+        {
+          "id": 3,
+          "type": "add",
+          "topic": 1,
+          "file": "index.html",
+          "anchor": { "afterLine": 4 },
+          "code": "  <title>Flexbox demo</title>\n  <link rel=\"stylesheet\" href=\"style.css\">\n</head>",
+          "explanation": "Give the page a title, link the stylesheet you'll write next, and close the head."
+        },
+        {
+          "id": 4,
+          "type": "add",
+          "topic": 1,
+          "file": "index.html",
+          "anchor": { "afterLine": 7 },
+          "code": "<body>\n  <div class=\"container\">\n  </div>\n</body>\n</html>",
+          "explanation": "Open the body with an empty container div inside, then close the body and the page. The boxes go in the container next."
+        },
+        {
+          "id": 5,
+          "type": "add",
+          "topic": 1,
+          "file": "index.html",
+          "anchor": { "afterLine": 9 },
+          "code": "    <div class=\"box\">1</div>\n    <div class=\"box\">2</div>\n    <div class=\"box\">3</div>",
+          "explanation": "Put three numbered boxes inside the container. Without flexbox, they stack on top of each other."
+        },
+        {
+          "id": 6,
+          "type": "new_file",
+          "topic": 1,
+          "file": "style.css",
+          "code": "body {\n  background: #121418;\n  color: #e6e6e6;\n  font-family: sans-serif;\n}",
+          "explanation": "Create style.css and give the page a dark background with light text."
+        },
+        {
+          "id": 7,
+          "type": "add",
+          "topic": 1,
+          "file": "style.css",
+          "anchor": { "afterLine": 5 },
+          "code": ".box {\n  width: 60px;\n  height: 60px;\n  background: #3794ff;\n}",
+          "explanation": "Make each box a 60 by 60 pixel blue square, so you can see where flexbox moves them."
+        },
+        {
+          "id": 8,
+          "type": "add",
+          "topic": 1,
+          "file": "style.css",
+          "anchor": { "afterLine": 10 },
+          "code": ".container {\n  display: flex;\n}",
+          "explanation": "Turn the container into a flex container. In the preview, the three boxes now sit side by side in a row."
+        },
+        {
+          "id": 9,
+          "type": "question",
+          "topic": 1,
+          "explanation": "display: flex goes on the parent. Its direct children become flex items and line up in a row.",
+          "question": {
+            "kind": "choice",
+            "prompt": "What happens to an element's children when you give the element display: flex?",
+            "options": [
+              { "text": "They stack on top of each other", "why": "That's what divs do without flexbox. display: flex lines them up in a row instead." },
+              { "text": "They line up side by side in a row", "why": "Right: the element becomes a flex container, and its children line up in a row unless you change the direction." },
+              { "text": "They're hidden", "why": "That's display: none. display: flex keeps the children visible and lays them out." },
+              { "text": "Only the first child moves", "why": "Flexbox rules on the parent apply to all of its direct children." }
+            ],
+            "answer": 1,
+            "hint": "Think about what the preview showed after you added display: flex."
+          }
+        },
+        {
+          "id": 10,
+          "type": "question",
+          "topic": 1,
+          "explanation": "display: flex; turns an element into a flex container.",
+          "question": {
+            "kind": "short",
+            "prompt": "Write the CSS declaration that turns an element into a flex container.",
+            "answerType": "code",
+            "language": "css",
+            "accepted": ["display: flex;", "display: flex", "display:flex"],
+            "hint": "It uses the display property."
+          }
+        },
+        {
+          "id": 11,
+          "type": "explain",
+          "topic": 2,
+          "explanation": "flex-direction sets which way the flex items line up. row, the default, goes from left to right, and column goes from top to bottom. row-reverse and column-reverse flip the order. The direction you choose is called the main axis."
+        },
+        {
+          "id": 12,
+          "type": "add",
+          "topic": 2,
+          "file": "style.css",
+          "anchor": { "afterLine": 12 },
+          "code": "  flex-direction: row;",
+          "explanation": "Set the direction to row. It's the default, but writing it makes the layout easy to read. Later, try changing it to column."
+        },
+        {
+          "id": 13,
+          "type": "question",
+          "topic": 2,
+          "explanation": "flex-direction: column stacks the items from top to bottom.",
+          "question": {
+            "kind": "choice",
+            "prompt": "Which flex-direction value lines the items up from top to bottom?",
+            "options": [
+              { "text": "row", "why": "row goes from left to right. It's the default." },
+              { "text": "vertical", "why": "There's no vertical value. The one you want is column." },
+              { "text": "column", "why": "Right: column runs the main axis from top to bottom." },
+              { "text": "row-reverse", "why": "row-reverse goes from right to left." }
+            ],
+            "answer": 2,
+            "hint": "Columns in a table run up and down."
+          }
+        },
+        {
+          "id": 14,
+          "type": "question",
+          "topic": 2,
+          "explanation": "The default is row, so flex items line up from left to right unless you change it.",
+          "question": {
+            "kind": "short",
+            "prompt": "What is the default value of flex-direction?",
+            "answerType": "text",
+            "accepted": ["row"],
+            "hint": "It's the direction the boxes went in before you wrote flex-direction."
+          }
+        },
+        {
+          "id": 15,
+          "type": "explain",
+          "topic": 3,
+          "explanation": "justify-content spreads the items along the main axis, the direction set by flex-direction. flex-start packs them at the start and center groups them in the middle. space-between pushes the first and last items to the edges and shares the space between the rest. space-around and space-evenly also leave space at the ends."
+        },
+        {
+          "id": 16,
+          "type": "add",
+          "topic": 3,
+          "file": "style.css",
+          "anchor": { "afterLine": 13 },
+          "code": "  justify-content: space-between;",
+          "explanation": "Spread the boxes out: the first at the left edge, the last at the right edge, with equal space between them."
+        },
+        {
+          "id": 17,
+          "type": "question",
+          "topic": 3,
+          "explanation": "justify-content works along the main axis, so with flex-direction: column it moves the items up and down.",
+          "question": {
+            "kind": "choice",
+            "prompt": "Along which axis does justify-content move the items?",
+            "options": [
+              { "text": "The main axis, the direction set by flex-direction", "why": "Right: justify-content always works along the main axis." },
+              { "text": "The cross axis, across that direction", "why": "That's what align-items does. justify-content works along the main axis." },
+              { "text": "Always left to right", "why": "Only when flex-direction is row. With column, the main axis runs from top to bottom." },
+              { "text": "Always top to bottom", "why": "Only when flex-direction is column." }
+            ],
+            "answer": 0,
+            "hint": "Its direction changes when flex-direction changes."
+          }
+        },
+        {
+          "id": 18,
+          "type": "question",
+          "topic": 3,
+          "explanation": "justify-content: space-between; pushes the end items to the edges and shares the rest of the space between them.",
+          "question": {
+            "kind": "short",
+            "prompt": "Write the CSS declaration that puts the first and last items at the edges, with equal space between all the items.",
+            "answerType": "code",
+            "language": "css",
+            "accepted": ["justify-content: space-between;", "justify-content: space-between", "justify-content:space-between"],
+            "hint": "The value is two words joined by a dash, and the first word is space."
+          }
+        },
+        {
+          "id": 19,
+          "type": "question",
+          "topic": 3,
+          "explanation": "justify-content: center; groups the items in the middle of the main axis.",
+          "question": {
+            "kind": "choice",
+            "prompt": "Which justify-content value groups all the items together in the middle?",
+            "options": [
+              { "text": "middle", "why": "There's no middle value. The one you want is center." },
+              { "text": "space-between", "why": "That spreads the items out to the edges." },
+              { "text": "align", "why": "align isn't a value of justify-content." },
+              { "text": "center", "why": "Right: center groups the items in the middle of the main axis." }
+            ],
+            "answer": 3,
+            "hint": "It's the same word you'd use to center text."
+          }
+        },
+        {
+          "id": 20,
+          "type": "explain",
+          "topic": 4,
+          "explanation": "align-items lines the items up on the cross axis, which runs across the main axis. In a row, that's up and down: flex-start puts the items at the top, center in the middle and flex-end at the bottom. The container needs some height before you can see the difference."
+        },
+        {
+          "id": 21,
+          "type": "add",
+          "topic": 4,
+          "file": "style.css",
+          "anchor": { "afterLine": 14 },
+          "code": "  align-items: center;\n  height: 200px;\n  border: 2px dashed #5a6270;",
+          "explanation": "Center the boxes on the cross axis. The height and the dashed border show the space they're centered in."
+        },
+        {
+          "id": 22,
+          "type": "question",
+          "topic": 4,
+          "explanation": "In a row, the cross axis runs up and down, so align-items moves the items up and down.",
+          "question": {
+            "kind": "choice",
+            "prompt": "In a row, which property moves the items up and down?",
+            "options": [
+              { "text": "justify-content", "why": "In a row, justify-content moves the items left and right, along the main axis." },
+              { "text": "align-items", "why": "Right: in a row, the cross axis runs up and down, and align-items works along it." },
+              { "text": "flex-direction", "why": "flex-direction changes which way the items line up, not where they sit." },
+              { "text": "text-align", "why": "text-align lines up the text inside an element, not flex items." }
+            ],
+            "answer": 1,
+            "hint": "Up and down is the cross axis when the direction is row."
+          }
+        },
+        {
+          "id": 23,
+          "type": "question",
+          "topic": 4,
+          "explanation": "align-items: center; puts the items in the middle of the cross axis.",
+          "question": {
+            "kind": "short",
+            "prompt": "Write the CSS declaration that centers flex items on the cross axis.",
+            "answerType": "code",
+            "language": "css",
+            "accepted": ["align-items: center;", "align-items: center", "align-items:center"],
+            "hint": "Use the property from this topic, with the value that means the middle."
+          }
+        },
+        {
+          "id": 24,
+          "type": "question",
+          "topic": 4,
+          "explanation": "With flex-direction: column, the cross axis runs from left to right, so align-items: center centers the boxes horizontally.",
+          "question": {
+            "kind": "choice",
+            "prompt": "With this CSS, which property centers the boxes from left to right?",
+            "code": ".container {\n  display: flex;\n  flex-direction: column;\n}",
+            "language": "css",
+            "options": [
+              { "text": "justify-content", "why": "In a column, justify-content moves the items up and down." },
+              { "text": "text-align", "why": "text-align is for text, not flex items." },
+              { "text": "align-items", "why": "Right: in a column the cross axis runs from left to right, so align-items centers the boxes that way." },
+              { "text": "flex-wrap", "why": "flex-wrap lets items wrap onto new lines. It doesn't center them." }
+            ],
+            "answer": 2,
+            "hint": "In a column, the two axes swap."
+          }
+        }
+      ],
+      "finalProject": {
+        "index.html": "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n  <meta charset=\"UTF-8\">\n  <title>Flexbox demo</title>\n  <link rel=\"stylesheet\" href=\"style.css\">\n</head>\n<body>\n  <div class=\"container\">\n    <div class=\"box\">1</div>\n    <div class=\"box\">2</div>\n    <div class=\"box\">3</div>\n  </div>\n</body>\n</html>\n",
+        "style.css": "body {\n  background: #121418;\n  color: #e6e6e6;\n  font-family: sans-serif;\n}\n.box {\n  width: 60px;\n  height: 60px;\n  background: #3794ff;\n}\n.container {\n  display: flex;\n  flex-direction: row;\n  justify-content: space-between;\n  align-items: center;\n  height: 200px;\n  border: 2px dashed #5a6270;\n}\n"
+      },
+      "confidence": {
+        "overall": 100,
+        "method": "estimate",
+        "lines": { "matched": 0, "differs": 0, "unseen": 33 },
+        "captionNames": 100,
+        "checksPassed": true
+      },
+      "firstVisibleStep": 5,
+      "build": { "evidence": [], "attempts": [], "chosen": 0 }
+    }
+  ]
+}

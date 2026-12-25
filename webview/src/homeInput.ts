@@ -1,0 +1,34 @@
+// Small parsers for Home's typed inputs, kept apart from React so they can be tested.
+
+/** Cards shown per page in Continue Lesson and Completed Projects. */
+export const PAGE_SIZE = 5;
+
+/** Returns how many pages `count` cards fill, at least 1. */
+export function pageCount(count: number, size = PAGE_SIZE): number {
+  return Math.max(1, Math.ceil(count / size));
+}
+
+/** Turns a typed page number into a page index (0-based), or undefined unless it's a whole number from 1 to `pages`. */
+export function parsePage(text: string, pages: number): number | undefined {
+  const t = text.trim();
+  if (!/^\d+$/.test(t)) return undefined;
+  const n = Number(t);
+  return n >= 1 && n <= pages ? n - 1 : undefined;
+}
+
+/** Turns the tries box's text into a number of tries (a whole number from 1 to 99), or undefined. */
+export function parseTries(text: string): number | undefined {
+  const t = text.trim();
+  if (!/^\d+$/.test(t)) return undefined;
+  const n = Number(t);
+  return n >= 1 && n <= 99 ? n : undefined;
+}
+
+/** Turns the minimum confidence box's text into a minimum: null for empty or "off", a whole number 1–100, else undefined. */
+export function parseMinimum(text: string): number | null | undefined {
+  const t = text.trim().replace(/\s*%$/, '');
+  if (!t || /^off$/i.test(t)) return null;
+  if (!/^\d+$/.test(t)) return undefined;
+  const n = Number(t);
+  return n >= 1 && n <= 100 ? n : undefined;
+}
