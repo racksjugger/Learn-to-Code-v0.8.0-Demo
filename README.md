@@ -1,6 +1,6 @@
 # Learn to Code!
 
-A VS Code extension that turns a coding tutorial video (a YouTube link or a video file) into a lesson for beginners. A video that builds a project becomes a **type-along lesson**: you type the project step by step. A video that explains ideas becomes a **concept lesson**: each idea is explained, you type a short example, and you answer questions.
+A VS Code extension that turns a coding tutorial video (a YouTube link or a video file) into a lesson you can understand. A video that builds a project becomes a **type-along lesson**: you type the project step by step. A video that explains ideas becomes a **concept lesson**: each idea is explained, you type a short example, and you answer the questions.
 
 ## Demo
 
