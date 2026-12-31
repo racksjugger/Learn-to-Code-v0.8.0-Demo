@@ -131,6 +131,17 @@ export function jumpTo(p: ProjectProgress, steps: Step[], target: number, now: s
   };
 }
 
+/** Goes back to the first step that was skipped: in the project that's open, or else in the first one with skipped steps. Undefined if there are none. */
+export function toSkipped(lesson: Lesson, progress: Progress, now: string): Progress | undefined {
+  const open = lesson.projects.filter((p) => p.id === progress.currentProject);
+  for (const { id, steps } of [...open, ...lesson.projects]) {
+    const at = progress.projects[id];
+    const target = steps.findIndex((s) => at?.skipped.includes(s.id));
+    if (target >= 0) return { ...progress, currentProject: id, projects: { ...progress.projects, [id]: jumpTo(at, steps, target, now) } };
+  }
+  return undefined;
+}
+
 /** Returns the progress of one project, creating fresh progress if the learner hasn't opened it yet. */
 export function projectProgress(progress: Progress, projectId: string, now: string): ProjectProgress {
   return progress.projects[projectId] ?? newProjectProgress(now);
@@ -141,13 +152,14 @@ export function lessonComplete(lesson: Lesson, progress: Progress): boolean {
   return lesson.projects.every((p) => !!progress.projects[p.id]?.completedAt);
 }
 
-/** Counts steps passed or skipped across the lesson, and all steps, for "Step 23 of 64". */
+/** Counts steps passed or skipped across the lesson, and all steps, for "Step 23 of 64". Going back in a finished project doesn't lower it. */
 export function overallStep(lesson: Lesson, progress: Progress): { step: number; steps: number } {
   let step = 0;
   let steps = 0;
   for (const project of lesson.projects) {
+    const at = progress.projects[project.id];
     steps += project.steps.length;
-    step += Math.min(project.steps.length, progress.projects[project.id]?.index ?? 0);
+    step += at?.completedAt ? project.steps.length : Math.min(project.steps.length, at?.index ?? 0);
   }
   return { step, steps };
 }

@@ -1,9 +1,9 @@
 // ffmpeg adapter: finds ffmpeg, reads a video's length, makes audio for Whisper, and samples
 // frames for screen reading (one at each scene change plus one every few seconds, near-duplicates dropped).
 import { existsSync, readdirSync } from 'node:fs';
-import { readdir, readFile, rm } from 'node:fs/promises';
+import { readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { run, UserError, which } from '../proc';
+import { errorLine, run, UserError, which } from '../proc';
 
 export type Ffmpeg = { ffmpeg: string; ffprobe: string };
 
@@ -40,12 +40,13 @@ function safeList(dir: string): string[] {
   }
 }
 
-/** Returns a media file's length in seconds (0 if ffprobe can't tell). */
+/** Returns a media file's length in seconds (0 if it doesn't say). Throws if the file isn't one that ffmpeg can read. */
 export async function probeDuration(tools: Ffmpeg, file: string, signal?: AbortSignal): Promise<number> {
   const res = await run(tools.ffprobe, ['-v', 'error', '-show_entries', 'format=duration', '-of', 'default=noprint_wrappers=1:nokey=1', path.resolve(file)], {
     signal,
     notFound: MISSING,
   });
+  if (res.code !== 0) throw new UserError(`“${path.basename(file)}” can’t be read as a video. It may be damaged, or still being copied or downloaded.`);
   return Number(res.stdout.trim()) || 0;
 }
 
@@ -55,7 +56,13 @@ export function progressSeconds(line: string): number | undefined {
   return m ? Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3]) : undefined;
 }
 
-/** Converts a video or audio file to the 16 kHz mono WAV that Whisper reads, filling gaps in the audio with silence so speech times match the picture. */
+/** What ffmpeg says when a file has no sound, or no picture. */
+const NO_STREAM = /does not contain any stream|matches no streams/i;
+
+/**
+ * Converts a video or audio file to the 16 kHz mono WAV that Whisper reads, filling gaps in the audio with silence so
+ * speech times match the picture. A video without sound gives an empty file.
+ */
 export async function toWav(tools: Ffmpeg, input: string, output: string, o: { durationSec: number; signal?: AbortSignal; onProgress?: (fraction: number) => void }): Promise<void> {
   const res = await run(tools.ffmpeg, ['-hide_banner', '-nostdin', '-y', '-i', path.resolve(input), '-vn', '-af', 'aresample=async=1:first_pts=0', '-ac', '1', '-ar', '16000', '-c:a', 'pcm_s16le', path.resolve(output)], {
     signal: o.signal,
@@ -65,7 +72,8 @@ export async function toWav(tools: Ffmpeg, input: string, output: string, o: { d
       if (t !== undefined && o.durationSec) o.onProgress?.(Math.min(1, t / o.durationSec));
     },
   });
-  if (res.code !== 0) throw new UserError(`ffmpeg couldn’t read the audio of this video: ${lastLine(res.stderr)}`);
+  if (res.code !== 0 && NO_STREAM.test(res.stderr)) return writeFile(output, '');
+  if (res.code !== 0) throw new UserError(`ffmpeg couldn’t read the audio of this video: ${errorLine(res.stderr)}`);
 }
 
 export type Frame = { file: string; time: number };
@@ -75,7 +83,7 @@ const THUMB = { w: 240, h: 135 };
 
 /**
  * Samples frames into `dir` as JPEGs (up to `width` pixels wide): one at every scene change plus one every `everySec`
- * seconds, then drops near-duplicates using small grayscale thumbnails made in the same pass.
+ * seconds, then drops near-duplicates using small grayscale thumbnails made in the same pass. None if there's no picture.
  */
 export async function extractFrames(tools: Ffmpeg, input: string, dir: string, o: FrameOptions): Promise<Frame[]> {
   const every = o.everySec ?? 4;
@@ -90,9 +98,10 @@ export async function extractFrames(tools: Ffmpeg, input: string, dir: string, o
   const res = await run(
     tools.ffmpeg,
     ['-hide_banner', '-nostdin', '-y', '-i', path.resolve(input), '-filter_complex', graph,
-      '-map', '[fo]', '-fps_mode', 'vfr', '-q:v', '3', path.join(dir, 'f_%05d.jpg'),
-      '-map', '[to]', '-fps_mode', 'vfr', '-f', 'rawvideo', path.join(dir, 'thumbs.gray')],
+      '-map', '[fo]', '-fps_mode', 'vfr', '-q:v', '3', 'f_%05d.jpg',
+      '-map', '[to]', '-fps_mode', 'vfr', '-f', 'rawvideo', 'thumbs.gray'],
     {
+      cwd: dir, // not in the paths above: ffmpeg would take a % in a folder's name for the frame's number
       signal: o.signal,
       notFound: MISSING,
       onLine: (_, line) => {
@@ -103,7 +112,8 @@ export async function extractFrames(tools: Ffmpeg, input: string, dir: string, o
       },
     },
   );
-  if (res.code !== 0) throw new UserError(`ffmpeg couldn’t read the video’s frames: ${lastLine(res.stderr)}`);
+  if (res.code !== 0 && NO_STREAM.test(res.stderr)) return [];
+  if (res.code !== 0) throw new UserError(`ffmpeg couldn’t read the video’s frames: ${errorLine(res.stderr)}`);
   const files = (await readdir(dir)).filter((f) => /^f_\d+\.jpg$/.test(f)).sort();
   const raw = await readFile(path.join(dir, 'thumbs.gray')).catch(() => Buffer.alloc(0));
   const size = THUMB.w * THUMB.h;
@@ -153,9 +163,4 @@ export function pickDistinctFrames(thumbs: Uint8Array[], o = { minChanged: 0.001
   }
   if (thumbs.length) keepPrevious(thumbs.length);
   return keep;
-}
-
-/** Returns the last non-empty line of a command's error output, for messages. */
-function lastLine(text: string): string {
-  return text.trim().split('\n').pop()?.trim().slice(0, 200) ?? '';
 }

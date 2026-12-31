@@ -126,7 +126,7 @@
       "id": 8,
       "type": "explain",
       "file": "index.html",
-      "explanation": "Save the file and open index.html in your browser. You’ll see a plain heading, a text box and a button. Next, you’ll style it with CSS.",
+      "explanation": "Look at the preview (click Show preview if it’s closed): a plain heading, a text box and a button. Next, you’ll style it with CSS.",
       "confidence": 100
     },
     {
@@ -271,7 +271,7 @@
       "id": 22,
       "type": "explain",
       "file": "script.js",
-      "explanation": "Save everything and refresh the page in your browser. Type a task, click Add, then click the task to cross it out. You built a working to-do list!",
+      "explanation": "Try it in the preview: type a task, click Add, then click the task to cross it out. You built a working to-do list!",
       "confidence": 100
     }
   ],

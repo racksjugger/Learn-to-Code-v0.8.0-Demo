@@ -1,15 +1,18 @@
 // Ties the panel to everything else: Home, the popups, building, project folders and progress,
 // the preview, and opening lessons and video files.
-import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import * as vscode from 'vscode';
-import { readLesson, type Lesson, type Project } from '../shared/lesson';
+import { mainLanguage } from '../shared/languages';
+import { LessonFileError, readLesson, type Lesson, type Project } from '../shared/lesson';
 import {
   lessonVideoId,
   MAX_REQUEST,
   missingSetup,
   NOT_READY,
+  resetTime,
+  THEMES,
+  validTheme,
   type BuildOptions,
   type BuildStatus,
   type Dialog,
@@ -19,19 +22,22 @@ import {
   type InstallState,
   type InstallStep,
   type SetupItem,
+  type Theme,
   type ToWebview,
 } from '../shared/messages';
-import { lessonComplete, newProgress, projectProgress, type Progress, type QuestionSettings } from '../shared/progress';
+import { lessonComplete, newProgress, projectProgress, toSkipped, type Progress, type QuestionSettings } from '../shared/progress';
 import { parseVideoId, watchUrl } from '../shared/videoId';
 import { mainHtmlFile } from '../shared/visible';
 import { checkShortAnswer } from './answerCheck';
 import { checkModel, ClaudeError } from './claude/client';
-import { INSTALL_STEPS, installSteps, powershellPath, readProgress, refreshPath, scriptArgs } from './install';
+import { INSTALL_STEPS, installSteps, refreshPath } from './install';
+import { Installer } from './installer';
 import { LessonPanel } from './panel';
 import { buildLesson, type BuildInput, type BuildRequest } from './pipeline';
 import type { Tools } from './pipeline/evidence';
 import { PreviewPanel } from './preview';
 import { CancelledError, UserError } from './proc';
+import { Programs } from './programs';
 import {
   checkDeletable,
   checkOwnFolder,
@@ -60,15 +66,14 @@ import { Cache } from './store';
 import { Throttle } from './throttle';
 import { startScript, VideoWindow } from './videoWindow';
 
-// reset: Start Over on a finished lesson; the folder is emptied when the learner presses Start.
-type Session = { lesson: Lesson; folder?: string; progress?: Progress; note?: string; pending: string[]; reset?: boolean };
-type Running = { controller: AbortController; stopRetries: AbortController; req: BuildRequest; shown: boolean };
-// Install all's terminal, the folder with its progress file and downloads, and what follows it.
-type Installing = { terminal: vscode.Terminal; folder: string; steps: InstallStep[]; timer: NodeJS.Timeout; closed: vscode.Disposable };
+// pending: the names of mini lessons that are still being built; reset: Start Over on a finished lesson, whose folder is
+// emptied when the learner presses Start; starting: Start was pressed, and its folder is being made.
+type Session = { lesson: Lesson; folder?: string; progress?: Progress; note?: string; pending?: string[]; reset?: boolean; starting?: boolean };
+// shown: a mini lesson is ready, so the others go on building in the background; latest: that lesson, as far as it's built.
+type Running = { controller: AbortController; stopRetries: AbortController; shown: boolean; latest?: { lesson: Lesson; pending: string[] } };
+type Waiting = { dialog: Dialog; resolve: (choice: string, checked?: boolean) => void };
 
 const OPTIONS_KEY = 'learnToCode.buildOptions';
-// Popups about Home that a build ending in the background shouldn't close.
-const KEEP_OPEN = new Set(['open-error', 'delete', 'delete-error', 'repeat', 'repeat-sure', 'rename-error', 'duplicate', 'duplicate-error']);
 const NARROW = 1000; // in a VS Code window under this many pixels wide, a lesson and its preview don't fit side by side
 const NEW_FOLDER_NOTE = 'Your saved progress couldn’t be read, so the lesson starts from the beginning in a new folder (your old folder isn’t changed).';
 
@@ -79,19 +84,27 @@ export class Controller {
   private running: Running | undefined;
   private lastBuild: BuildRequest | undefined;
   private session: Session | undefined;
-  private readonly dialogs = new Map<string, { resolve: (choice: string, checked?: boolean) => void; dismiss: string }>();
-  private readonly checkedModels = new Map<string, string>();
+  private screen: (() => ToWebview) | undefined; // makes the message for what's on screen; undefined for Home
+  private background: ToWebview | undefined; // the last status of mini lessons that are building in the background
+  private visit = 0; // goes up whenever the learner goes somewhere, so that something slow can tell it's too late
+  private readonly dialogs = new Map<string, Waiting>();
+  private readonly checkedModels = new Map<string, string>(); // the full names of the models that can be used
+  private readonly modelChecks = new Map<string, Promise<void>>(); // done or running
   private lastGoodModel = 'sonnet';
+  private readonly unsaved = new Map<string, string>(); // settings chosen here that aren't in VS Code's settings yet
   private readonly previewOpened = new Set<string>();
-  private saving: Promise<void> = Promise.resolve(); // the save that's running, if any
-  private readonly status = new Throttle<BuildStatus>(200, (status) => this.post({ type: 'progress', status }));
+  private savingSetting: Promise<unknown> = Promise.resolve(); // the last change of VS Code's settings, which waits for the ones before it
+  private readonly renamed = new Map<string, string>(); // where folders renamed here are now, by their old path
+  private saving: Promise<unknown> = Promise.resolve(); // the last save, which waits for the ones before it
+  private pipeline: Promise<unknown> = Promise.resolve(); // the last build, which takes a moment to clean up when it's stopped
+  private readonly status = new Throttle<BuildStatus>(200, (status) => this.showStatus(status));
   private readonly video: VideoWindow;
   private setupReady = false; // everything needed was found, so Home needn't check again until the panel is reopened
   private setupCheck: Promise<void> | undefined; // the setup check that's running
   private setupItems: SetupItem[] = []; // its last results
-  private installing: Installing | undefined; // Install all, while its script runs
+  private readonly installer: Installer; // for Install all and languages
   private installState: InstallState | undefined; // what Setup shows about Install all
-  private installTerminal: vscode.Terminal | undefined; // the last Install all's terminal, closed when it starts again
+  private readonly programs: Programs; // the languages of lessons, and Run
   private narrow = false; // VS Code has half a screen, beside the video
   private previewWas: string | undefined; // the lesson folder whose preview was closed for that
 
@@ -102,26 +115,32 @@ export class Controller {
   ) {
     this.cache = new Cache(vscode.Uri.joinPath(context.globalStorageUri, 'cache').fsPath);
     this.index = new ProjectIndex(vscode.Uri.joinPath(context.globalStorageUri, 'projects.json').fsPath);
+    PreviewPanel.icon = vscode.Uri.joinPath(context.extensionUri, 'resources', 'icon.png');
     PreviewPanel.onOpenChange = (open) => {
       this.post({ type: 'preview', open });
       if (open && this.narrow) void movePreview('under');
     };
-    const script = vscode.Uri.joinPath(context.extensionUri, 'resources', 'video-window.ps1').fsPath;
-    this.video = new VideoWindow(() => startScript(script), (restored) => this.videoClosed(restored), (line) => this.output.appendLine(line));
+    context.subscriptions.push(vscode.workspace.onDidChangeConfiguration((e) => e.affectsConfiguration('learnToCode.theme') && this.showTheme(this.theme)));
+    PreviewPanel.setTheme(this.theme);
+    const script = (name: string) => vscode.Uri.joinPath(context.extensionUri, 'resources', name).fsPath;
+    const log = (line: string) => this.output.appendLine(line);
+    this.video = new VideoWindow(() => startScript(script('video-window.ps1')), (restored) => this.videoClosed(restored), log);
+    this.installer = new Installer(script('install.ps1'), log);
+    this.programs = new Programs({ state: context.globalState, cache: this.cache, installer: this.installer, tools: () => this.tools(), ask: (dialog, signal) => this.ask(dialog, signal), log });
   }
 
-  /** Stops a lesson that's still being built. */
-  dispose(): void {
-    this.running?.controller.abort();
-    if (this.installing) clearInterval(this.installing.timer);
+  /** Stops a lesson that's still being built, and waits until that's done and progress is saved. */
+  async dispose(): Promise<void> {
+    this.stopBuild();
+    await Promise.all([this.saving, this.pipeline]);
   }
 
   // ---- Entry points (commands and the status bar) ----
 
-  /** Opens the panel on Home. */
-  async openHome(url?: string): Promise<void> {
+  /** Opens the panel on Home; a lesson that's still being built stays on screen, so that a command doesn't cancel it. */
+  async openHome(scrollTo?: 'continue'): Promise<void> {
     this.panel();
-    await this.showHome(url);
+    if (!this.building) await this.showHome({ scrollTo });
   }
 
   /** Shows the panel where it was if it's open (so a lesson isn't left), or opens it on Home: for the Activity Bar and startup. */
@@ -132,11 +151,7 @@ export class Controller {
 
   /** Open Lesson: shows Home scrolled to Continue Lesson, where Upload Lesson is. */
   async openLesson(): Promise<void> {
-    if (this.running && !this.running.shown) return void this.panel(); // don't cancel a build from the command
-    this.session = undefined;
-    PreviewPanel.close();
-    this.panel();
-    await this.showHome(undefined, 'continue');
+    await this.openHome('continue');
   }
 
   /** Upload Lesson: asks for a lesson folder that isn't listed, adds it to Home's list and opens it. */
@@ -168,24 +183,42 @@ export class Controller {
   /** Opens a picked folder or lesson.json after checking it; a folder with progress joins Home's list. */
   private async openPicked(target: string): Promise<void> {
     this.panel();
+    const left = this.going();
     try {
       const opened = await openLessonPath(target);
       if (opened.folder && opened.progress) {
         await checkOwnFolder(opened.folder, await this.root());
         await this.index.upsert(indexEntry(opened.folder, opened.lesson, opened.progress)); // listed again, even if it was removed
-        return void (await this.resume(opened.folder, opened.lesson, opened.progress));
+        if (!left()) await this.resume(opened.folder, opened.lesson, opened.progress);
+        return;
       }
       // Without readable progress, Start makes a new folder, so code in the old one is never removed.
-      this.showIntro({ lesson: opened.lesson, note: opened.note && NEW_FOLDER_NOTE, pending: [] });
+      if (!left()) this.showIntro({ lesson: opened.lesson, note: opened.note && NEW_FOLDER_NOTE });
     } catch (e) {
-      const details = e instanceof Error && 'details' in e ? String((e as { details?: string }).details ?? '') : undefined;
-      void this.ask({ id: 'open-error', title: e instanceof Error ? e.message : String(e), details, choices: [{ id: 'ok', label: 'OK', primary: true }], dismiss: 'ok' });
+      this.openError(e);
     }
+  }
+
+  /** Says in a popup why a lesson can't be opened. */
+  private openError(e: unknown): void {
+    const details = e instanceof LessonFileError ? e.details : undefined;
+    void this.ask({ id: 'open-error', title: e instanceof Error ? e.message : String(e), details, choices: [{ id: 'ok', label: 'OK', primary: true }], dismiss: 'ok' });
+  }
+
+  /** Change Theme: asks for the colors of Learn to Code's screens. They can be chosen on Home too. */
+  async changeTheme(): Promise<void> {
+    const themes = Object.entries(THEMES).map(([id, label]) => ({ id, label, description: id === this.theme ? 'current' : undefined }));
+    const picked = await vscode.window.showQuickPick(themes, { title: 'Learn to Code!: Change Theme', placeHolder: 'Pick the colors of Learn to Code’s screens' });
+    if (picked) await this.setTheme(picked.id);
   }
 
   /** Asks for a video file (and an optional YouTube link for credit), then builds a lesson from it. */
   async openVideoFile(): Promise<void> {
-    if (!(await this.readyToBuild(true))) return;
+    if (this.building) {
+      this.panel();
+      return void vscode.window.showInformationMessage('Learn to Code! is still building a lesson. Cancel it first, or wait until it’s done.');
+    }
+    if (!(await this.readyToBuild())) return;
     const picked = await vscode.window.showOpenDialog({ canSelectMany: false, filters: { Videos: VIDEO_EXTENSIONS }, title: 'Open a coding tutorial video' });
     if (!picked?.[0]) return;
     const link = await vscode.window.showInputBox({
@@ -201,27 +234,70 @@ export class Controller {
     await this.start({ kind: 'file', path: picked[0].fsPath, youtubeUrl: videoId ? watchUrl(videoId) : undefined }, this.options());
   }
 
+  // ---- What's on screen ----
+
+  /** True while the Building screen is up: a lesson is being built, and no part of it can be started yet. */
+  private get building(): boolean {
+    return !!this.running && !this.running.shown;
+  }
+
+  /** Shows a screen; `screen` makes its message, now and whenever the panel has to be filled again. */
+  private show(screen: () => ToWebview): void {
+    this.visit++;
+    this.screen = screen;
+    this.post(screen());
+  }
+
+  /**
+   * Leaves what's on screen, for a lesson if one is given: a lesson that's still being built is cancelled, unless one of
+   * its mini lessons is ready, and the preview closes.
+   */
+  private leave(next?: Session): void {
+    this.visit++;
+    if (this.building) this.stopBuild();
+    this.session = next;
+    PreviewPanel.close();
+  }
+
+  /** Starts going somewhere that takes a moment. The function it returns says if the learner has gone elsewhere meanwhile. */
+  private going(): () => boolean {
+    const visit = ++this.visit;
+    return () => visit !== this.visit;
+  }
+
+  /** Fills the panel: it asks when it has loaded, which it does again after Reload Webviews or a move to another window. */
+  private async fillPanel(): Promise<void> {
+    this.showTheme(this.theme); // its page still has the one that it was made with
+    if (this.screen) this.post(this.screen());
+    else await this.postHome();
+    if (this.background) this.post(this.background);
+    this.post({ type: 'preview', open: PreviewPanel.isOpen });
+    for (const { dialog } of this.dialogs.values()) this.post({ type: 'dialog', dialog });
+  }
+
   // ---- Messages from the panel ----
 
   /** Handles a message from the webview. */
   private async handle(m: FromWebview): Promise<void> {
     switch (m.type) {
       case 'ready':
-        if (!this.running && !this.session) await this.showHome();
-        return;
+        return this.fillPanel();
+      case 'crashed':
+        return this.output.appendLine(`A screen couldn’t be drawn: ${String(m.details).slice(0, 5000)}`);
       case 'home':
-        return this.goHome();
+        return this.showHome();
       case 'build': {
-        await this.saveOptions(m.options);
         const videoId = parseVideoId(String(m.url ?? ''));
         if (!videoId) return void vscode.window.showWarningMessage('That doesn’t look like a YouTube video link.');
-        if (!(await this.readyToBuild(false))) return;
+        await this.saveOptions(m.options);
         return this.start({ kind: 'youtube', videoId }, this.options());
       }
       case 'setOptions':
         return this.saveOptions(m.options);
+      case 'setTheme':
+        return this.setTheme(m.theme);
       case 'checkModel':
-        return void (await this.ensureModel(String(m.model)));
+        return this.tryModel(String(m.model));
       case 'useModel':
         await this.saveOptions({ ...this.options(), model: String(m.model) });
         return this.showHome();
@@ -237,29 +313,32 @@ export class Controller {
         return this.openVideoFile();
       case 'trySample': {
         const file = m.sample === 'concepts' ? 'sample-concepts.json' : 'sample-todo.json';
+        const left = this.going();
         const text = await readFile(vscode.Uri.joinPath(this.context.extensionUri, 'fixtures', 'lessons', file).fsPath, 'utf8');
-        return this.showIntro({ lesson: readLesson(JSON.parse(text)), pending: [] });
+        if (!left()) this.showIntro({ lesson: readLesson(JSON.parse(text)) });
+        return;
       }
       case 'continue': {
-        const entry = await this.known(m.path);
-        if (!entry) return;
-        const opened = await openLessonPath(entry.path).catch(() => undefined);
-        if (!opened) return void vscode.window.showErrorMessage('That lesson folder couldn’t be opened.');
-        if (opened.progress) return this.resume(entry.path, opened.lesson, opened.progress);
+        const left = this.going();
+        const opened = await this.openKnown(m.path);
+        if (!opened) return;
+        const { folder, lesson, progress } = opened;
         // A duplicate without progress holds only its lesson, so Start uses its folder; otherwise Start makes a new one.
-        if (await isUnstarted(entry.path)) return this.showIntro({ lesson: opened.lesson, folder: entry.path, pending: [] });
-        return this.showIntro({ lesson: opened.lesson, note: NEW_FOLDER_NOTE, pending: [] });
+        const unstarted = !progress && (await isUnstarted(folder));
+        if (left()) return;
+        const back = progress && m.skipped ? toSkipped(lesson, progress, new Date().toISOString()) : undefined;
+        if (progress) return this.resume(folder, lesson, back ?? progress, !!back);
+        return this.showIntro(unstarted ? { lesson, folder } : { lesson, note: NEW_FOLDER_NOTE });
       }
       case 'repeat': {
-        const entry = await this.known(m.path);
-        const opened = entry && (await openLessonPath(entry.path).catch(() => undefined));
-        if (opened) return this.repeat(entry.path, opened.lesson);
+        const opened = await this.openKnown(m.path);
+        if (opened) await this.repeat(opened.folder, opened.lesson);
         return;
       }
       case 'removeFromList': {
         const entry = await this.known(m.path);
-        if (entry) await this.index.hide(entry.path);
-        return this.showHome();
+        if (entry) await this.inOrder(() => this.index.hide(entry.path));
+        return this.postHome();
       }
       case 'delete':
         return this.deleteLesson(m.path);
@@ -267,34 +346,31 @@ export class Controller {
         return this.renameLesson(m.path, m.title);
       case 'duplicate':
         return this.duplicateLesson(m.path);
-      case 'showFolder': {
-        const entry = await this.known(m.path);
-        if (entry) void vscode.commands.executeCommand('revealFileInOS', vscode.Uri.file(entry.path));
-        return;
-      }
+      case 'showFolder':
       case 'openFolder': {
         const folder = m.path ? (await this.known(m.path))?.path : this.session?.folder;
-        if (folder) void vscode.commands.executeCommand('vscode.openFolder', vscode.Uri.file(folder), { forceNewWindow: true });
+        if (!folder || !(await stat(folder).catch(() => undefined))) return this.folderGone();
+        if (m.type === 'showFolder') void vscode.commands.executeCommand('revealFileInOS', vscode.Uri.file(folder));
+        else openWindow(folder);
         return;
       }
       case 'openInBrowser':
         return this.openInBrowser(m.path);
       case 'cancel':
-        // With nothing building, Cancel still leaves the Building screen.
-        if (this.running) this.running.controller.abort();
-        else await this.goHome();
-        return;
+        this.stopBuild();
+        return this.showHome();
       case 'useBest':
         this.running?.stopRetries.abort();
         return;
-      case 'retry':
+      case 'retry': {
+        const left = this.going();
         if (!this.lastBuild) return this.showHome();
-        if (!(await this.readyToBuild(true))) return;
+        if (!(await this.readyToBuild()) || left()) return;
         return this.runBuild(this.lastBuild);
+      }
       case 'rebuild': {
         const lesson = this.session?.lesson;
         if (lesson?.source.kind !== 'youtube') return;
-        if (!(await this.readyToBuild(true))) return;
         const options = { ...this.options(), request: cleanRequest(lesson.request) }; // the lesson's own request, not the one in Home's box
         return this.start({ kind: 'youtube', videoId: lesson.source.videoId }, options, { fresh: true, useAudio: !!m.useAudio, skipPopup: true });
       }
@@ -304,11 +380,13 @@ export class Controller {
         return this.saveProgress(m.progress);
       case 'saveExit':
         await this.saveProgress(m.progress);
-        return this.goHome();
+        return this.showHome();
       case 'showPreview':
         return this.showPreview(true);
       case 'closePreview':
         return PreviewPanel.close();
+      case 'run':
+        return this.runProgram();
       case 'openVideo': {
         // The video beside VS Code, or in an ordinary browser tab where that doesn't work.
         const videoId = this.session && lessonVideoId(this.session.lesson);
@@ -340,7 +418,7 @@ export class Controller {
       return this.post({ type: 'answerChecked', requestId, right: false, feedback: 'This answer couldn’t be checked.', offline: 'the question wasn’t found' });
     }
     const verdict = await checkShortAnswer(
-      { question, explanation: step.explanation, answer: answer.slice(0, 2000), language: question.language ?? project.languages[0] ?? 'javascript' },
+      { question, explanation: step.explanation, answer: answer.slice(0, 2000), language: question.language ?? mainLanguage(project) },
       this.setting('verifyModel') || 'haiku',
       { claudePath: this.setting('claudePath') || 'claude', log: (l) => this.output.appendLine(l) },
     );
@@ -350,16 +428,21 @@ export class Controller {
 
   // ---- Home ----
 
-  /** Leaves the current screen for Home; a lesson still building is cancelled unless mini lessons are building in the background. */
-  private async goHome(): Promise<void> {
-    if (this.running && !this.running.shown) this.running.controller.abort();
-    this.session = undefined;
-    PreviewPanel.close();
-    await this.showHome();
+  /** Leaves the current screen for Home; see `leave` for what that stops. */
+  private async showHome(open: { url?: string; scrollTo?: 'continue' } = {}): Promise<void> {
+    this.leave();
+    this.screen = undefined;
+    LessonPanel.open?.setTitle('Learn to Code!');
+    await this.postHome(open);
   }
 
-  /** Sends Home's data: build options and the lesson folders, split into unfinished and completed. */
-  private async showHome(url?: string, scrollTo?: 'continue'): Promise<void> {
+  /**
+   * Sends Home's data, if Home is on screen: build options and the lesson folders, split into unfinished and completed.
+   * Also after a change to a folder, which can take so long that the learner has opened a lesson by then.
+   */
+  private async postHome({ url, scrollTo }: { url?: string; scrollTo?: 'continue' } = {}): Promise<void> {
+    if (this.screen) return;
+    await this.saving; // a step that was finished just now counts
     const root = await this.root();
     const entries = (await this.index.list(root)).filter((e) => !e.hidden);
     const card = ({ lessonId: _l, sourceKey: _s, hidden: _h, ...c }: IndexEntry) => c;
@@ -370,10 +453,11 @@ export class Controller {
       projectsFolder: root,
       checkedModels: Object.fromEntries(this.checkedModels),
     };
-    this.panel().setTitle('Learn to Code!');
+    if (this.screen) return;
     this.post({ type: 'home', data, url, scrollTo });
     if (this.installState) this.post({ type: 'install', state: this.installState });
-    if (!this.setupReady) void this.postSetup();
+    if (this.setupReady) this.post({ type: 'setup', items: this.setupItems });
+    else this.postSetup().catch((e) => this.unexpected(e, 'checking the setup'));
   }
 
   /** Checks the programs that building needs and sends the results to Home; a check already running is shared. */
@@ -394,23 +478,24 @@ export class Controller {
   }
 
   /**
-   * True if every program building needs is ready. Otherwise says so, and shows Home with its
-   * setup when `showHome` is set (for builds started away from Home).
+   * True if every program that building needs is ready. Otherwise says so, and shows Home with its
+   * setup, unless the learner has gone elsewhere during the check.
    */
-  private async readyToBuild(showHome: boolean): Promise<boolean> {
-    if (!this.setupReady) await this.postSetup();
+  private async readyToBuild(): Promise<boolean> {
+    const { visit } = this;
+    if (!this.setupReady) await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: 'Learn to Code! is checking its setup…' }, () => this.postSetup());
     if (this.setupReady) return true;
     void vscode.window.showWarningMessage(`${NOT_READY}. See Setup on Learn to Code’s Home.`);
-    if (showHome) await this.openHome();
+    if (visit === this.visit) await this.openHome();
     return false;
   }
 
   /**
-   * Install all: asks first, then runs resources/install.ps1 in a terminal with the steps for
-   * what's missing, and follows its progress file until it ends.
+   * Install all: asks first, then runs the steps for what's missing, showing their progress on
+   * Home, and checks the setup again when they end.
    */
   private async installAll(): Promise<void> {
-    if (this.installing) return void this.installing.terminal.show();
+    if (this.installer.running) return void this.installer.show();
     await this.postSetup();
     const steps = installSteps(this.setupItems);
     if (!steps.length) return;
@@ -425,66 +510,33 @@ export class Controller {
       ],
       dismiss: 'cancel',
     });
-    if (choice !== 'install' || this.installing) return;
-    const folder = await mkdtemp(path.join(tmpdir(), 'learn-to-code-install-'));
-    const progress = path.join(folder, 'progress.txt');
-    await writeFile(progress, '');
-    const script = vscode.Uri.joinPath(this.context.extensionUri, 'resources', 'install.ps1').fsPath;
-    this.installTerminal?.dispose(); // one left open by a failed run, waiting for Enter
-    const terminal = vscode.window.createTerminal({
-      name: 'Learn to Code: Install all',
-      shellPath: powershellPath(),
-      shellArgs: scriptArgs(script, steps, progress, process.env.LEARN_TO_CODE_INSTALL_DRY_RUN),
-    });
-    const installing: Installing = {
-      terminal,
-      folder,
-      steps,
-      timer: setInterval(() => void this.followInstall(installing, false), 500),
-      closed: vscode.window.onDidCloseTerminal((t) => {
-        if (t === terminal) void this.followInstall(installing, true);
-      }),
-    };
-    this.installing = installing;
-    this.installTerminal = terminal;
-    this.output.appendLine(`Install all: ${steps.join(', ')}`);
-    this.setInstallState({ steps: steps.map((s) => INSTALL_STEPS[s].label), done: 0, running: true });
-    terminal.show();
-  }
-
-  /** Reads Install all's progress file and shows it on Home; when the script ends or its terminal closes, checks the setup again. */
-  private async followInstall(installing: Installing, closed: boolean): Promise<void> {
-    if (this.installing !== installing) return;
-    const p = readProgress(await readFile(path.join(installing.folder, 'progress.txt'), 'utf8').catch(() => ''));
-    if (this.installing !== installing) return; // the other caller finished it meanwhile
-    const steps = installing.steps.map((s) => INSTALL_STEPS[s].label);
-    const started = p.done.length > 0 || !!p.running || !!p.failed;
+    if (choice !== 'install') return;
+    if (this.installer.running) return void this.installer.show(); // a language's download started meanwhile
+    const labels = steps.map((s) => INSTALL_STEPS[s].label);
+    const show = (done: number) => this.setInstallState({ steps: labels, done, running: true });
+    show(0);
+    const { done, failed, closed } = await this.installer.run(steps, 'Learn to Code: Install all', show);
     let error: string | undefined;
-    if (p.failed) {
-      const step = INSTALL_STEPS[p.failed.step as InstallStep]?.label ?? 'the start';
-      error = `Install all stopped at ${step}: ${p.failed.why} You can run the commands below by hand, then click Check again.`;
-    } else if (closed && !p.ended) {
+    if (failed) {
+      const step = INSTALL_STEPS[failed.step as InstallStep]?.label ?? 'the start';
+      error = `Install all stopped at ${step}: ${failed.why} You can run the commands below by hand, then click Check again.`;
+    } else if (closed) {
       error =
-        started || installing.terminal.exitStatus?.reason === vscode.TerminalExitReason.User
+        closed === 'early'
           ? 'Install all’s terminal was closed before it finished. Click Install all to go on.'
           : 'Install all couldn’t start: PowerShell didn’t run its script. An administrator or an antivirus may have turned scripts off on this PC. You can paste the commands below into PowerShell instead.';
     }
-    if (!p.ended && !error) return this.setInstallState({ steps, done: p.done.length, running: true });
-    clearInterval(installing.timer);
-    installing.closed.dispose();
-    this.installing = undefined;
     this.output.appendLine(`Install all: ${error ?? 'done'}`);
-    void rm(installing.folder, { recursive: true, force: true }).catch(() => undefined);
-    this.setInstallState(error ? { steps, done: p.done.length, running: false, error } : undefined);
+    this.setInstallState(error ? { steps: labels, done, running: false, error } : undefined);
     await this.setupCheck; // a check that started before the end (Check again) can't see the last steps
     await this.postSetup();
     if (error) return;
     // Installed, but not found: running the same steps again wouldn't help.
-    const left = missingSetup(this.setupItems).filter((i) => i.steps?.some((s) => installing.steps.includes(s)));
+    const left = missingSetup(this.setupItems).filter((i) => i.steps?.some((s) => steps.includes(s)));
     if (left.length) {
       error = `Install all finished, but these still aren’t ready: ${left.map((i) => i.name).join(', ')}. Restart VS Code, then click Check again.`;
       this.output.appendLine(`Install all: ${error}`);
-      this.setInstallState({ steps, done: p.done.length, running: false, error });
+      this.setInstallState({ steps: labels, done, running: false, error });
     }
   }
 
@@ -504,13 +556,15 @@ export class Controller {
       whisperPath: this.setting('whisperPath'),
       whisperModel: this.setting('whisperModel'),
       ytDlpConfigDir: vscode.Uri.joinPath(this.context.globalStorageUri, 'yt-dlp-config').fsPath,
+      languagePaths: () => vscode.workspace.getConfiguration('learnToCode').get<Record<string, string>>('languagePaths') ?? {},
+      resources: vscode.Uri.joinPath(this.context.extensionUri, 'resources').fsPath,
     };
   }
 
   /** Asks before moving a lesson folder to the Recycle Bin, then drops it from Home's lists. */
   private async deleteLesson(folder: string): Promise<void> {
     const entry = await this.known(folder);
-    if (!entry) return;
+    if (!entry) return this.folderGone();
     try {
       await checkDeletable(entry.path, await this.root());
     } catch (e) {
@@ -529,10 +583,13 @@ export class Controller {
     });
     if (choice !== 'delete') return;
     try {
-      await this.trash(entry.path);
+      await this.inOrder(async () => {
+        await this.trash(entry.path);
+        await this.index.remove(entry.path);
+      });
     } catch (e) {
       this.output.appendLine(`Couldn’t delete ${entry.path}: ${(e as Error).message}`);
-      await this.showHome();
+      await this.postHome();
       return void this.ask({
         id: 'delete-error',
         title: `Couldn’t delete “${entry.title}”.`,
@@ -542,9 +599,8 @@ export class Controller {
         dismiss: 'ok',
       });
     }
-    await this.index.remove(entry.path);
     this.output.appendLine(`Moved ${entry.path} to the Recycle Bin.`);
-    await this.showHome();
+    await this.postHome();
   }
 
   /**
@@ -552,28 +608,42 @@ export class Controller {
    * empty name brings back the one the lesson was generated with.
    */
   private async renameLesson(folder: string, raw: unknown): Promise<void> {
-    const entry = await this.known(folder);
-    const opened = entry && (await openLessonPath(entry.path).catch(() => undefined));
-    if (!entry || !opened) return this.showHome();
-    const generated = generatedTitle(opened.lesson, await this.cache.loadLesson(opened.lesson.id));
-    const title = String(raw ?? '').replace(/\s+/g, ' ').trim().slice(0, 120) || generated;
-    if (title === opened.lesson.title) return this.showHome();
-    const lesson = withTitle(opened.lesson, title, generated);
-    let at = entry.path;
-    for (;;) {
+    const typed = String(raw ?? '').replace(/\s+/g, ' ').trim().slice(0, 120);
+    let at = folder;
+    let before = ''; // the lesson's name until now
+    let title = typed;
+    /** Renames the lesson as it is by now (more mini lessons may be ready), then its folder. Returns undefined if it has that name already. */
+    const rename = async () => {
+      const entry = await this.find(at);
+      if (!entry) throw new Error('It isn’t in Home’s list any more.');
+      at = entry.path;
+      const now = await openLessonPath(at);
+      const generated = generatedTitle(now.lesson, await this.cache.loadLesson(now.lesson.id));
+      title = typed || generated;
+      if (!before && title === now.lesson.title) return undefined;
+      before ||= now.lesson.title;
+      const lesson = withTitle(now.lesson, title, generated);
+      await saveLessonFile(at, lesson);
       const moved = await renameFolder(at, title);
+      if (moved.folder !== at) this.renamed.set(at, moved.folder);
+      await this.index.remove(at);
+      await this.index.upsert({ ...indexEntry(moved.folder, lesson, now.progress), hidden: entry.hidden, lastOpenedAt: entry.lastOpenedAt });
+      return moved;
+    };
+    for (;;) {
+      let moved: Awaited<ReturnType<typeof rename>>;
       try {
-        await saveLessonFile(moved.folder, lesson);
+        moved = await this.inOrder(rename); // nothing comes before this: clicks on the card that follow have to wait for it
       } catch (e) {
         this.output.appendLine(`Couldn’t rename ${at}: ${(e as Error).message}`);
-        await this.showHome();
-        return void this.ask({ id: 'rename-error', title: `Couldn’t rename “${entry.title}”.`, body: (e as Error).message, choices: [{ id: 'ok', label: 'OK', primary: true }], dismiss: 'ok' });
+        if (!(await this.openKnown(at))) return; // says what's wrong with it
+        await this.postHome();
+        return void this.ask({ id: 'rename-error', title: `Couldn’t rename “${before || typed}”.`, body: (e as Error).message, choices: [{ id: 'ok', label: 'OK', primary: true }], dismiss: 'ok' });
       }
-      await this.index.remove(at);
-      await this.index.upsert({ ...indexEntry(moved.folder, lesson, opened.progress), hidden: entry.hidden, lastOpenedAt: entry.lastOpenedAt });
-      this.output.appendLine(moved.folder === at ? `Renamed “${entry.title}” to “${title}” in ${at}.` : `Renamed “${entry.title}” to “${title}”, and its folder to ${moved.folder}.`);
+      if (!moved) return this.postHome();
+      this.output.appendLine(moved.folder === at ? `Renamed “${before}” to “${title}” in ${at}.` : `Renamed “${before}” to “${title}”, and its folder to ${moved.folder}.`);
       at = moved.folder;
-      await this.showHome();
+      await this.postHome();
       if (!moved.error) return;
       this.output.appendLine(`Couldn’t rename the folder ${at}: ${moved.error}`);
       const choice = await this.ask({
@@ -594,7 +664,7 @@ export class Controller {
   /** Duplicate: asks whether to include progress (ticked to start with), then copies the folder as "Name (copy)". */
   private async duplicateLesson(folder: string): Promise<void> {
     const entry = await this.known(folder);
-    const opened = entry && (await openLessonPath(entry.path).catch(() => undefined));
+    const opened = await this.openKnown(folder);
     if (!entry || !opened) return;
     const root = await this.root();
     const title = copyTitle(entry.title, (await this.index.list(root)).map((e) => e.title));
@@ -610,19 +680,22 @@ export class Controller {
       dismiss: 'cancel',
     });
     if (answer.choice !== 'duplicate') return;
-    const withProgress = answer.checked && !!opened.progress;
-    const lesson = withTitle(opened.lesson, title, generatedTitle(opened.lesson, await this.cache.loadLesson(opened.lesson.id)));
     try {
-      const target = await duplicateFolder(entry.path, root, lesson, withProgress);
-      // Listed first, so the new copy is easy to find.
-      await this.index.upsert({ ...indexEntry(target, lesson, withProgress ? opened.progress : undefined), lastOpenedAt: new Date().toISOString() });
-      this.output.appendLine(`Duplicated ${entry.path} as ${target}${withProgress ? ', with its progress' : ', without progress'}.`);
+      await this.inOrder(async () => {
+        const now = await openLessonPath(entry.path); // more mini lessons may be ready by now
+        const withProgress = answer.checked && !!now.progress;
+        const lesson = withTitle(now.lesson, title, generatedTitle(now.lesson, await this.cache.loadLesson(now.lesson.id)));
+        const target = await duplicateFolder(entry.path, root, lesson, withProgress);
+        // Listed first, so the new copy is easy to find.
+        await this.index.upsert({ ...indexEntry(target, lesson, withProgress ? now.progress : undefined), lastOpenedAt: new Date().toISOString() });
+        this.output.appendLine(`Duplicated ${entry.path} as ${target}${withProgress ? ', with its progress' : ', without progress'}.`);
+      });
     } catch (e) {
       this.output.appendLine(`Couldn’t duplicate ${entry.path}: ${(e as Error).message}`);
-      await this.showHome();
+      await this.postHome();
       return void this.ask({ id: 'duplicate-error', title: `Couldn’t duplicate “${entry.title}”.`, body: (e as Error).message, choices: [{ id: 'ok', label: 'OK', primary: true }], dismiss: 'ok' });
     }
-    await this.showHome();
+    await this.postHome();
   }
 
   /**
@@ -644,7 +717,12 @@ export class Controller {
       ],
       dismiss: 'cancel',
     });
-    if (choice === 'copy') return this.showIntro({ lesson, pending: [] }); // a new folder is made at Start
+    /** Shows the intro of the lesson as it is by now (more mini lessons may be ready). */
+    const intro = async (s: Partial<Session> = {}) => {
+      const now = await this.openKnown(folder);
+      if (now) this.showIntro({ lesson: now.lesson, ...s });
+    };
+    if (choice === 'copy') return intro(); // a new folder is made at Start
     if (choice !== 'over') return;
     const sure = await this.ask({
       id: 'repeat-sure',
@@ -657,7 +735,7 @@ export class Controller {
       dismiss: 'cancel',
     });
     if (sure !== 'yes') return;
-    this.showIntro({ lesson, folder, reset: true, note: 'Pressing Start moves this folder’s code to the Recycle Bin and starts the lesson over from step 1.', pending: [] });
+    await intro({ folder, reset: true, note: 'Pressing Start moves this folder’s code to the Recycle Bin and starts the lesson over from step 1.' });
   }
 
   /** Moves a file or folder to the Recycle Bin. */
@@ -668,9 +746,8 @@ export class Controller {
   /** Returns the build options: the lesson model from settings, the rest from Home's last choices. */
   private options(): BuildOptions {
     const saved = this.context.globalState.get<Partial<BuildOptions>>(OPTIONS_KEY) ?? {};
-    const model = vscode.workspace.getConfiguration('learnToCode').get<string>('lessonModel') || 'opus';
     return {
-      model,
+      model: this.setting('lessonModel') ?? 'opus',
       minimum: typeof saved.minimum === 'number' ? saved.minimum : null,
       screenCheck: saved.screenCheck ?? true,
       request: cleanRequest(saved.request),
@@ -689,23 +766,86 @@ export class Controller {
   private async saveOptions(o: BuildOptions): Promise<void> {
     const minimum = typeof o.minimum === 'number' && o.minimum >= 1 && o.minimum <= 100 ? Math.round(o.minimum) : null;
     await this.context.globalState.update(OPTIONS_KEY, { minimum, screenCheck: o.screenCheck !== false, request: cleanRequest(o.request), tries: validTries(o.tries) ?? 2, hints: o.hints !== false });
-    const model = String(o.model || 'opus').trim();
-    const cfg = vscode.workspace.getConfiguration('learnToCode');
-    if (cfg.get<string>('lessonModel') !== model) await cfg.update('lessonModel', model, vscode.ConfigurationTarget.Global);
+    await this.saveSetting('lessonModel', String(o.model ?? '').trim() || 'opus', 'model');
+  }
+
+  /** The colors of Learn to Code's screens. */
+  private get theme(): Theme {
+    return validTheme(this.setting('theme'));
+  }
+
+  /** Shows a theme's colors: in the panel, and in the preview's Console strip. */
+  private showTheme(theme: Theme): void {
+    this.post({ type: 'theme', theme });
+    PreviewPanel.setTheme(theme);
+  }
+
+  /** Changes the theme, on screen and in VS Code's settings. */
+  private async setTheme(chosen: unknown): Promise<void> {
+    const theme = validTheme(chosen);
+    this.showTheme(theme);
+    await this.saveSetting('theme', theme, 'theme');
+  }
+
+  /** Saves a choice of the learner in VS Code's settings. If VS Code can't (there's a mistake in settings.json), it counts until VS Code closes. */
+  private saveSetting(name: 'lessonModel' | 'theme', value: string, what: string): Promise<void> {
+    const told = this.unsaved.get(name) === value;
+    this.unsaved.set(name, value);
+    const saved = this.savingSetting.then(async () => {
+      if (this.unsaved.get(name) !== value) return; // something else was chosen meanwhile
+      const cfg = vscode.workspace.getConfiguration('learnToCode');
+      try {
+        if (cfg.get<string>(name) !== value) await cfg.update(name, value, vscode.ConfigurationTarget.Global);
+        if (this.unsaved.get(name) === value) this.unsaved.delete(name);
+      } catch (e) {
+        if (!told) void vscode.window.showWarningMessage(withReason(`Your choice of ${what} couldn’t be saved in VS Code’s settings, so it only lasts until you close VS Code.`, e));
+      }
+    });
+    this.savingSetting = saved;
+    return saved;
   }
 
   /** Returns the index entry for a folder the webview names, so it can only act on folders Learn to Code knows. */
   private async known(folder: string): Promise<IndexEntry | undefined> {
-    return typeof folder === 'string' ? this.index.find(folder) : undefined;
+    if (typeof folder !== 'string') return undefined;
+    await this.saving; // it may be getting a new name, which Home doesn't have yet
+    return this.find(folder);
+  }
+
+  /** Finds a folder in the index, also by the path that it had before it was renamed here. */
+  private async find(folder: string): Promise<IndexEntry | undefined> {
+    return (await this.index.find(folder)) ?? this.index.find(this.renamed.get(folder) ?? folder);
+  }
+
+  /** Opens a lesson from Home's lists. If that doesn't work any more, says why and updates the lists. */
+  private async openKnown(from: string): Promise<{ folder: string; lesson: Lesson; progress?: Progress } | undefined> {
+    const entry = await this.known(from);
+    try {
+      if (entry) return { ...(await openLessonPath(entry.path)), folder: entry.path };
+    } catch (e) {
+      if (e instanceof LessonFileError && e.problem !== 'foreign') {
+        this.openError(e); // it's there, but damaged, made by a newer version, or held by another program
+        return void (await this.postHome());
+      }
+    }
+    return void (await this.folderGone());
+  }
+
+  /** Says that a lesson's folder can't be opened any more, and updates Home's lists. */
+  private async folderGone(): Promise<void> {
+    void vscode.window.showErrorMessage('That lesson’s folder couldn’t be opened. It may have been moved or deleted.');
+    await this.postHome();
   }
 
   // ---- Building ----
 
   /**
-   * Starts a lesson for a link or a file: first the "already done" or "unfinished" popup if a folder exists for it,
-   * then the model check (only when Claude is needed), then the build.
+   * Starts a lesson for a link or a file, once the setup is ready: first the "already done" or "unfinished" popup if a
+   * folder exists for it, then the build. Stops if the learner goes elsewhere meanwhile, or starts another.
    */
   private async start(input: BuildInput, options: BuildOptions, extra: { fresh?: boolean; useAudio?: boolean; skipPopup?: boolean } = {}): Promise<void> {
+    let left = this.going();
+    if (!(await this.readyToBuild()) || left()) return;
     let key: string;
     try {
       key = input.kind === 'youtube' ? input.videoId : `file-${await fingerprintFile(input.path)}`;
@@ -717,6 +857,7 @@ export class Controller {
       const entries = (await this.index.list(await this.root())).filter((e) => !e.hidden && e.sourceKey === key);
       const unfinished = entries.find((e) => e.status === 'active');
       const done = entries.find((e) => e.status === 'completed');
+      if (left()) return;
       if (unfinished || done) {
         const entry = (unfinished ?? done)!;
         const body = options.request ? 'Your lesson request is only used if you choose Generate New Lesson.' : undefined;
@@ -746,100 +887,147 @@ export class Controller {
                 dismiss: 'url',
               },
         );
-        if (choice === 'url') return this.showHome('');
+        left = this.going();
+        if (choice === 'url') return this.showHome({ url: '' });
         if (choice === 'continue') return this.handle({ type: 'continue', path: entry.path });
         if (choice === 'over' && !unfinished) return this.handle({ type: 'repeat', path: entry.path }); // Make a Copy or Start Over
         if (choice === 'over') {
           // Start over on an unfinished lesson: same lesson, new folder at Start (the old folder is kept).
-          const opened = await openLessonPath(entry.path).catch(() => undefined);
-          if (opened) this.showIntro({ lesson: opened.lesson, pending: [] });
+          const opened = await this.openKnown(entry.path);
+          if (opened && !left()) this.showIntro({ lesson: opened.lesson });
           return;
         }
         fresh = true;
       }
     }
+    // Claude, and with it the model, is only needed when there's no saved lesson to open.
     const needsClaude = fresh || !(await this.cache.latestLessonFor(key, options.request));
-    if (needsClaude && !(await this.ensureModel(options.model))) return;
-    await this.runBuild({ input, model: options.model, minimum: options.minimum ?? undefined, screenCheck: options.screenCheck, useAudio: extra.useAudio, fresh, request: options.request || undefined });
+    if (left()) return;
+    await this.runBuild({ input, model: options.model, minimum: options.minimum ?? undefined, screenCheck: options.screenCheck, useAudio: extra.useAudio, fresh, request: options.request || undefined }, needsClaude);
   }
 
-  /** Checks a model once per session; on failure shows the model error screen and returns false. */
-  private async ensureModel(model: string): Promise<boolean> {
-    if (this.checkedModels.has(model)) {
-      this.post({ type: 'modelChecked', model, fullName: this.checkedModels.get(model)! });
-      return true;
+  /** Makes sure that a model can be used, once per session; a check that's already running is shared. Throws the reason if not. */
+  private needModel(model: string): Promise<void> {
+    let check = this.modelChecks.get(model);
+    if (!check) {
+      check = (async () => {
+        try {
+          const { fullName, maxOutputTokens } = await checkModel(model, { claudePath: this.setting('claudePath') || 'claude', log: (l) => this.output.appendLine(l) });
+          this.output.appendLine(`Model check: ${model} → ${fullName}${maxOutputTokens ? `, up to ${maxOutputTokens} output tokens` : ''}.`);
+          this.checkedModels.set(model, fullName);
+          this.lastGoodModel = model;
+        } catch (e) {
+          this.modelChecks.delete(model); // so that the next build tries again
+          const reason = e instanceof UserError ? e.message : `Claude Code failed: ${(e as Error).message}`;
+          this.output.appendLine(`Model check failed for ${model}: ${reason}`);
+          throw new UserError(reason);
+        }
+      })();
+      this.modelChecks.set(model, check);
     }
+    return check;
+  }
+
+  /** Checks a model that was picked on Home. If it can't be used, says so, unless the learner has gone elsewhere or picked another. */
+  private async tryModel(model: string): Promise<void> {
+    const { visit } = this;
     try {
-      const { fullName, maxOutputTokens } = await checkModel(model, { claudePath: this.setting('claudePath') || 'claude', log: (l) => this.output.appendLine(l) });
-      this.output.appendLine(`Model check: ${model} → ${fullName}${maxOutputTokens ? `, up to ${maxOutputTokens} output tokens` : ''}.`);
-      this.checkedModels.set(model, fullName);
-      this.lastGoodModel = model;
-      this.post({ type: 'modelChecked', model, fullName });
-      return true;
+      await this.needModel(model);
+      this.post({ type: 'modelChecked', model, fullName: this.checkedModels.get(model)! });
     } catch (e) {
-      const reason = e instanceof UserError ? e.message : `Claude Code failed: ${(e as Error).message}`;
-      this.output.appendLine(`Model check failed for ${model}: ${reason}`);
-      const fallback = this.lastGoodModel !== model ? this.lastGoodModel : model === 'sonnet' ? undefined : 'sonnet';
-      this.post({ type: 'modelError', model, reason, fallback });
-      return false;
+      if (visit === this.visit && !this.screen && this.options().model === model) this.showModelError(model, (e as Error).message);
     }
   }
 
-  /** Runs the pipeline, streaming status and popups to the panel, then shows the lesson's intro or a friendly error. */
-  private async runBuild(req: BuildRequest): Promise<void> {
-    this.running?.controller.abort();
-    const run: Running = { controller: new AbortController(), stopRetries: new AbortController(), req, shown: false };
+  /** Shows why a model can't be used, with the last one that could be instead. */
+  private showModelError(model: string, reason: string): void {
+    const fallback = this.lastGoodModel !== model ? this.lastGoodModel : model === 'sonnet' ? undefined : 'sonnet';
+    this.show(() => ({ type: 'modelError', model, reason, fallback }));
+  }
+
+  /** Stops the lesson that's being built, if any: its status updates and popups end at once, and its programs soon after. */
+  private stopBuild(): void {
+    const run = this.running;
+    this.running = undefined;
+    this.background = undefined;
+    this.status.cancel(); // a status that's still queued would bring the Building screen back
+    run?.controller.abort();
+  }
+
+  /** Shows a build's status: on the Building screen, or in the lesson whose other mini lessons it's building. */
+  private showStatus(status: BuildStatus): void {
+    const message: ToWebview = { type: 'progress', status };
+    if (status.background) this.post((this.background = message));
+    else this.show(() => message);
+  }
+
+  /**
+   * Runs the pipeline, streaming status and popups to the panel, then shows the lesson's intro or a friendly error. The
+   * model is checked meanwhile, when `needsClaude` is set.
+   */
+  private async runBuild(req: BuildRequest, needsClaude = true): Promise<void> {
+    if (this.running?.shown) void vscode.window.showInformationMessage(`The other mini lessons of “${this.running.latest?.lesson.title}” won’t be built, because you started another lesson.`);
+    this.stopBuild();
+    this.leave();
+    if (!LessonPanel.open) return; // closed meanwhile
+    const run: Running = { controller: new AbortController(), stopRetries: new AbortController(), shown: false };
     this.running = run;
     this.lastBuild = req;
-    this.session = undefined;
-    this.panel().setTitle('Learn to Code!');
+    let badModel: string | undefined;
+    LessonPanel.open.setTitle('Learn to Code!');
     const what = req.input.kind === 'youtube' ? watchUrl(req.input.videoId) : req.input.path;
     this.output.appendLine(`\n${new Date().toISOString()} Building a lesson for ${what} (${req.model}${req.minimum ? `, minimum ${req.minimum}%` : ''}${req.screenCheck ? ', screen check' : ''})`);
-    const cfg = vscode.workspace.getConfiguration('learnToCode');
     try {
-      const lesson = await buildLesson(req, {
+      const building = buildLesson(req, {
         cache: this.cache,
         tools: this.tools(),
-        verifyModel: cfg.get<string>('verifyModel') || 'haiku',
-        screenModel: cfg.get<string>('screenModel') || 'haiku',
+        verifyModel: this.setting('verifyModel') ?? 'haiku',
+        screenModel: this.setting('screenModel') ?? 'haiku',
         signal: run.controller.signal,
         stopRetries: run.stopRetries.signal,
         log: (line) => this.output.appendLine(line),
         status: (status) => this.running === run && this.status.push(status),
-        ask: (dialog) => (this.running === run ? this.ask(dialog) : Promise.resolve(dialog.dismiss)),
+        ask: (dialog) => this.ask(dialog, run.controller.signal),
         closeDialog: (id) => this.closeDialog(id),
+        getLanguage: (chain, name, say) => this.programs.get(chain, name, 'lesson', say, run.controller.signal),
+        checkModel: needsClaude
+          ? () =>
+              this.needModel(req.model).catch((e) => {
+                badModel = (e as Error).message;
+                throw e;
+              })
+          : undefined,
         onPartial: (partial, pending) => {
           if (this.running !== run) return;
-          if (!run.shown) {
-            run.shown = true;
-            void this.clearRequest(req);
-            this.showIntro({ lesson: partial, pending });
-          } else void this.updateLesson(partial, pending);
+          this.programs.addBuilt(partial);
+          run.latest = { lesson: partial, pending };
+          if (run.shown) return void this.updateLesson(partial, pending).catch((e) => this.unexpected(e));
+          run.shown = true;
+          void this.clearRequest(req);
+          this.showIntro({ lesson: partial });
         },
       });
+      this.pipeline = building.catch(() => undefined);
+      const lesson = await building;
       if (this.running !== run) return;
-      this.status.flush();
-      this.status.cancel();
+      this.stopBuild(); // it's done
+      if (run.shown) return await this.updateLesson(lesson, []); // on screen, or saved into its folders
+      this.showIntro({ lesson });
       await this.clearRequest(req);
-      if (run.shown) await this.updateLesson(lesson, []); // on screen, or saved into its folders
-      else this.showIntro({ lesson, pending: [] });
     } catch (e) {
-      if (this.running !== run) return; // replaced by a newer request
-      // A status queued just before the failure would otherwise arrive after the error and bring back Building.
-      this.status.cancel();
+      if (this.running !== run) return void this.output.appendLine('The build was stopped.'); // Cancel, Home, a closed panel, or another build
+      this.stopBuild();
       this.output.appendLine(`Error: ${e instanceof Error ? (e.stack ?? e.message) : String(e)}`);
       if (run.shown) {
         // Mini lessons were already playable; keep them and say the rest didn't build.
         if (!(e instanceof CancelledError)) void vscode.window.showWarningMessage(withReason('The remaining mini lessons couldn’t be built.', e));
-        const shown = this.current();
-        if (shown) await this.updateLesson(shown.lesson, []);
+        if (this.session && this.session.lesson.id === run.latest?.lesson.id) await this.updateLesson(this.session.lesson, []);
         return;
       }
-      if (e instanceof CancelledError) return void (await this.showHome());
-      this.post(errorMessage(e, req.model));
-    } finally {
-      if (this.running === run) this.running = undefined;
-      this.closeAllDialogs();
+      if (e instanceof CancelledError) return this.showHome(); // Cancel in one of its popups
+      if (badModel) return this.showModelError(req.model, badModel);
+      if (e instanceof ClaudeError && e.kind === 'model') return this.showModelError(req.model, e.message);
+      this.show(() => errorMessage(e));
     }
   }
 
@@ -852,64 +1040,87 @@ export class Controller {
   // ---- Lessons, folders and progress ----
 
   /** Shows a lesson's intro (the learner picks Enable skipping and presses Start). */
-  private showIntro(session: Session): void {
-    this.session = session;
-    this.panel().setTitle(session.lesson.title);
-    this.post({ type: 'intro', lesson: session.lesson, note: session.note, pending: session.pending, settings: this.questionSettings() });
+  private showIntro(s: Session): void {
+    this.leave(s);
+    this.withLatest(s);
+    LessonPanel.open?.setTitle(s.lesson.title);
+    this.show(() => ({ type: 'intro', lesson: s.lesson, note: s.note, pending: s.pending, settings: this.questionSettings() }));
   }
 
-  /** Replaces the lesson with a newer version (more mini lessons built), saving it into the folder if there is one. */
+  /** Shows a lesson at the learner's step. */
+  private showLesson(s: Session): void {
+    LessonPanel.open?.setTitle(s.lesson.title);
+    this.show(() => ({ type: 'lesson', lesson: s.lesson, progress: s.progress!, pending: s.pending }));
+  }
+
+  /** Adds what's known about a lesson whose other mini lessons are still being built: the ones that are ready, and the names of the rest. */
+  private withLatest(s: Session): void {
+    const latest = this.running?.latest;
+    if (latest?.lesson.id !== s.lesson.id) return;
+    if (latest.lesson.projects.length > s.lesson.projects.length) s.lesson = keepTitle(latest.lesson, s.lesson);
+    s.pending = latest.pending;
+  }
+
+  /** Replaces a lesson with a newer version (more mini lessons built): on screen, and in every folder made for it. */
   private async updateLesson(newer: Lesson, pending: string[]): Promise<void> {
-    if (!this.session || this.session.lesson.id !== newer.id) return this.syncLessonFolders(newer);
-    const lesson = keepTitle(newer, this.session.lesson); // a renamed lesson keeps its name
-    this.session.lesson = lesson;
-    this.session.pending = pending;
-    if (this.session.folder) await saveLessonFile(this.session.folder, lesson);
-    this.post({ type: 'lessonUpdated', lesson, pending });
-  }
-
-  /** Saves a newer version of a lesson (more mini lessons built) into every folder made for it, when it isn't on screen. */
-  private async syncLessonFolders(lesson: Lesson): Promise<void> {
-    for (const entry of await this.index.list(await this.root())) {
-      if (entry.lessonId !== lesson.id) continue;
-      const opened = await openLessonPath(entry.path).catch(() => undefined);
-      const own = opened ? keepTitle(lesson, opened.lesson) : lesson; // each folder keeps its own name (renamed, a copy)
-      await saveLessonFile(entry.path, own);
-      if (opened) await this.index.upsert({ ...indexEntry(entry.path, own, opened.progress), hidden: entry.hidden });
+    const s = this.session;
+    if (s?.lesson.id === newer.id) {
+      s.lesson = keepTitle(newer, s.lesson); // a renamed lesson keeps its name
+      s.pending = pending;
+      this.post({ type: 'lessonUpdated', lesson: s.lesson, pending });
     }
+    await this.inOrder(async () => {
+      for (const entry of await this.index.list(await this.root())) {
+        if (entry.lessonId !== newer.id) continue;
+        const opened = await openLessonPath(entry.path).catch(() => undefined);
+        const own = opened ? keepTitle(newer, opened.lesson) : newer; // each folder keeps its own name (renamed, a copy)
+        try {
+          await saveLessonFile(entry.path, own);
+          if (opened) await this.index.upsert({ ...indexEntry(entry.path, own, opened.progress), hidden: entry.hidden, lastOpenedAt: entry.lastOpenedAt });
+        } catch (e) {
+          void vscode.window.showErrorMessage(withReason(`The new mini lessons couldn’t be saved in “${entry.title}”.`, e));
+        }
+      }
+    });
   }
 
   /** Creates a new project folder (or reuses the session's) and starts the lesson with the intro's question settings. */
   private async startLesson(skipping: boolean, projectId: string, chosen: unknown): Promise<void> {
     const s = this.session;
-    if (!s || !s.lesson.projects.some((p) => p.id === projectId)) return;
+    if (!s || s.starting || !s.lesson.projects.some((p) => p.id === projectId)) return; // starting: a double click
+    s.starting = true;
     const raw = (chosen ?? {}) as Partial<QuestionSettings>;
     const settings: QuestionSettings = { tries: validTries(raw.tries) ?? this.questionSettings().tries, hints: typeof raw.hints === 'boolean' ? raw.hints : this.questionSettings().hints };
-    await this.saveOptions({ ...this.options(), ...settings }); // the next intro starts with these
     const now = new Date().toISOString();
     try {
+      await this.saveOptions({ ...this.options(), ...settings }); // the next intro starts with these
+      if (this.session !== s) return; // the learner has gone elsewhere
       if (s.reset && s.folder) {
         await checkDeletable(s.folder, await this.root());
-        await emptyFolder(s.folder, (target) => this.trash(target));
+        await this.inOrder(() => emptyFolder(s.folder!, (target) => this.trash(target)));
         for (const key of [...this.previewOpened]) if (key.startsWith(`${s.folder}|`)) this.previewOpened.delete(key);
         s.reset = false;
         this.output.appendLine(`Moved the code in ${s.folder} to the Recycle Bin to start over.`);
       }
       s.folder ??= await createFolder(await this.root(), s.lesson.title);
       s.progress = newProgress(s.lesson, skipping, projectId, now, settings);
-      await saveLessonFile(s.folder, s.lesson);
+      await this.inOrder(() => saveLessonFile(s.folder!, s.lesson)); // with the mini lessons that are ready by then
       await this.persist(s);
     } catch (e) {
       const what = s.reset ? 'Couldn’t empty the project folder to start over.' : 'Couldn’t create the project folder.';
       return void vscode.window.showErrorMessage(withReason(what, e));
+    } finally {
+      s.starting = false;
     }
     this.output.appendLine(`Started “${s.lesson.title}” in ${s.folder}${skipping ? ' with skipping on' : ''}.`);
-    this.post({ type: 'lesson', lesson: s.lesson, progress: s.progress, pending: s.pending });
+    if (this.session === s) this.showLesson(s);
   }
 
-  /** Opens a saved lesson at the learner's step. */
-  private async resume(folder: string, lesson: Lesson, progress: Progress): Promise<void> {
-    if (lessonComplete(lesson, progress)) {
+  /** Opens a saved lesson at the learner's step. A finished one asks what to do with it, unless it's opened to go `back` to its skipped steps. */
+  private async resume(folder: string, lesson: Lesson, progress: Progress, back = false): Promise<void> {
+    const s: Session = { lesson, folder, progress };
+    this.withLatest(s);
+    if (!back && lessonComplete(s.lesson, progress) && !s.pending?.length) {
       const choice = await this.ask({
         id: 'completed',
         title: `You’ve already completed “${lesson.title}”.`,
@@ -917,17 +1128,15 @@ export class Controller {
         dismiss: 'home',
       });
       if (choice === 'over') return this.repeat(folder, lesson);
-      if (choice === 'folder') void vscode.commands.executeCommand('vscode.openFolder', vscode.Uri.file(folder), { forceNewWindow: true });
+      if (choice === 'folder') openWindow(folder);
       return this.showHome();
     }
     const now = new Date().toISOString();
     const current = projectProgress(progress, progress.currentProject, now);
     progress.projects[progress.currentProject] = { ...current, lastOpenedAt: now };
-    this.session = { lesson, folder, progress, pending: [] };
-    await this.persist(this.session);
-    this.panel().setTitle(lesson.title);
-    this.post({ type: 'lesson', lesson, progress, pending: [] });
-    await this.showPreview(false);
+    this.leave(s);
+    this.showLesson(s);
+    if (await this.save(s)) this.showPreview(false);
   }
 
   /** Validates progress from the webview, saves it with the code files, updates Home's index and the preview. */
@@ -939,21 +1148,32 @@ export class Controller {
     if (!s.lesson.projects.some((p) => p.id === progress.currentProject)) return;
     if (s.progress) Object.assign(progress, { skipping: s.progress.skipping, tries: s.progress.tries, hints: s.progress.hints }); // fixed after Start
     s.progress = progress;
-    try {
-      await this.persist(s);
-    } catch (e) {
-      return void vscode.window.showErrorMessage(withReason('Couldn’t save your progress.', e));
-    }
-    await this.showPreview(false);
+    if (await this.save(s)) this.showPreview(false);
   }
 
-  /** Writes progress.json and the code files, and updates the folder's index entry, after any save that's still running. */
+  /** Saves a lesson's progress and code. Returns false after saying so if that didn't work. */
+  private async save(s: Session): Promise<boolean> {
+    try {
+      await this.persist(s);
+      return true;
+    } catch (e) {
+      void vscode.window.showErrorMessage(withReason('Couldn’t save your progress.', e));
+      return false;
+    }
+  }
+
+  /** Writes progress.json and the code files, and updates the folder's index entry. */
   private persist(s: Session): Promise<void> {
-    const save = async () => {
+    return this.inOrder(async () => {
       if (!s.folder || !s.progress) return;
       await saveProgress(s.folder, s.lesson, s.progress);
-      await this.index.upsert(indexEntry(s.folder, s.lesson, s.progress));
-    };
+      // Home reads the folder itself when this fails, so the progress is saved either way.
+      await this.index.upsert(indexEntry(s.folder, s.lesson, s.progress)).catch((e) => this.output.appendLine(`Couldn’t update the list of lessons: ${(e as Error).message}`));
+    });
+  }
+
+  /** Runs a save once the ones before it are done, so that an older one never ends last. */
+  private inOrder<T>(save: () => Promise<T>): Promise<T> {
     const saved = this.saving.then(save);
     this.saving = saved.catch(() => undefined);
     return saved;
@@ -962,8 +1182,9 @@ export class Controller {
   /**
    * Opens or refreshes the preview. Asked for (Show preview): always opens. Otherwise it opens by itself once per
    * project after its first visible step (not while the video leaves no room), and refreshes if it's already open.
+   * Nothing waits for it: it reads the project's pictures, which OneDrive may have to download first.
    */
-  private async showPreview(asked: boolean): Promise<void> {
+  private showPreview(asked: boolean): void {
     const s = this.session;
     if (!s?.folder || !s.progress) return;
     const project = s.lesson.projects.find((p) => p.id === s.progress!.currentProject);
@@ -971,10 +1192,20 @@ export class Controller {
     if (!project || !at || !mainHtmlFile(project.files)) return;
     const key = `${s.folder}|${project.id}`;
     const title = s.lesson.projects.length > 1 ? project.title : s.lesson.title;
-    if (asked || (!this.narrow && !this.previewOpened.has(key) && pastFirstVisible(project, at.index))) {
-      this.previewOpened.add(key);
-      await PreviewPanel.show(s.folder, project, title, at.index);
-    } else await PreviewPanel.refresh(s.folder, project, at.index);
+    const open = asked || (!this.narrow && !this.previewOpened.has(key) && pastFirstVisible(project, at.index));
+    if (open) this.previewOpened.add(key);
+    const shown = open ? PreviewPanel.show(s.folder, project, title, at.index) : PreviewPanel.refresh(s.folder, project, at.index);
+    shown.catch((e) => this.unexpected(e, 'the preview'));
+  }
+
+  /** Run: starts the current project's program, once the code typed so far is in its folder. */
+  private async runProgram(): Promise<void> {
+    const s = this.session;
+    const project = s?.lesson.projects.find((p) => p.id === s.progress?.currentProject);
+    const at = project && s?.progress?.projects[project.id];
+    if (!s?.folder || !project || !at) return;
+    await this.saving;
+    await this.programs.run(projectFolder(s.folder, project), s.lesson, project, at.index, !at.completedAt);
   }
 
   /** Fits the lesson into a VS Code window that's half a screen wide: closes the side bars, and the preview until it's asked for. */
@@ -993,7 +1224,7 @@ export class Controller {
     this.narrow = false;
     this.previewWas = undefined;
     if (wider && PreviewPanel.isOpen) void movePreview('beside');
-    else if (wider && reopen) void this.showPreview(true);
+    else if (wider && reopen) this.showPreview(true);
   }
 
   /** Opens a project's page in the default browser: a folder from Home, or the current lesson's project. */
@@ -1002,32 +1233,39 @@ export class Controller {
     let lesson = this.session?.lesson;
     let projectId = this.session?.progress?.currentProject;
     if (folderFromHome) {
-      const entry = await this.known(folderFromHome);
-      const opened = entry && (await openLessonPath(entry.path).catch(() => undefined));
+      const opened = await this.openKnown(folderFromHome);
       if (!opened) return;
-      [folder, lesson, projectId] = [entry.path, opened.lesson, opened.progress?.currentProject];
+      [folder, lesson, projectId] = [opened.folder, opened.lesson, opened.progress?.currentProject];
     }
     if (!folder || !lesson) return;
     const project = lesson.projects.find((p) => p.id === projectId && mainHtmlFile(p.files)) ?? lesson.projects.find((p) => mainHtmlFile(p.files));
     if (!project) return;
     const file = path.join(projectFolder(folder, project), ...mainHtmlFile(project.files)!.split('/'));
     if (await stat(file).catch(() => undefined)) void vscode.env.openExternal(vscode.Uri.file(file));
+    else void vscode.window.showErrorMessage(`The page ${path.basename(file)} isn’t in the lesson’s folder any more.`);
   }
 
   // ---- Popups ----
 
-  /** Shows a popup in the panel and waits for the answer (the dialog's `dismiss` answer if the panel closes). */
-  private async ask(dialog: Dialog): Promise<string> {
-    return (await this.askWithCheckbox(dialog)).choice;
+  /**
+   * Shows a popup in the panel and waits for the answer. It's the dialog's `dismiss` answer if the panel closes, or if
+   * `signal` ends what the popup is about.
+   */
+  private async ask(dialog: Dialog, signal?: AbortSignal): Promise<string> {
+    return (await this.askWithCheckbox(dialog, signal)).choice;
   }
 
   /** Shows a popup and waits for the answer and its tick box (as the popup started when it's closed without a choice). */
-  private askWithCheckbox(dialog: Dialog): Promise<{ choice: string; checked: boolean }> {
+  private askWithCheckbox(dialog: Dialog, signal?: AbortSignal): Promise<{ choice: string; checked: boolean }> {
+    const answer = (choice: string, checked?: boolean) => ({ choice, checked: checked ?? dialog.checkbox?.checked ?? false });
+    if (signal?.aborted) return Promise.resolve(answer(dialog.dismiss));
     this.panel();
     return new Promise((resolve) => {
-      this.dialogs.get(dialog.id)?.resolve(this.dialogs.get(dialog.id)!.dismiss);
-      this.dialogs.set(dialog.id, { resolve: (choice, checked) => resolve({ choice, checked: checked ?? dialog.checkbox?.checked ?? false }), dismiss: dialog.dismiss });
+      if (this.dialogs.has(dialog.id)) this.closeDialog(dialog.id); // asked again
+      const waiting: Waiting = { dialog, resolve: (choice, checked) => resolve(answer(choice, checked)) };
+      this.dialogs.set(dialog.id, waiting);
       this.post({ type: 'dialog', dialog });
+      signal?.addEventListener('abort', () => this.dialogs.get(dialog.id) === waiting && this.closeDialog(dialog.id), { once: true });
     });
   }
 
@@ -1035,33 +1273,30 @@ export class Controller {
   private closeDialog(id: string): void {
     const waiting = this.dialogs.get(id);
     this.dialogs.delete(id);
-    waiting?.resolve(waiting.dismiss);
+    waiting?.resolve(waiting.dialog.dismiss);
     this.post({ type: 'closeDialog', id });
-  }
-
-  /** Answers every open popup with its dismiss answer. */
-  private closeAllDialogs(): void {
-    for (const id of [...this.dialogs.keys()]) if (!KEEP_OPEN.has(id)) this.closeDialog(id);
   }
 
   // ---- Helpers ----
 
-  /** The lesson on screen (read through a method so TypeScript doesn't narrow it across awaits). */
-  private current(): Session | undefined {
-    return this.session;
-  }
-
   /** Shows the panel, wiring its messages to this controller. */
   private panel(): LessonPanel {
-    return LessonPanel.show(this.context.extensionUri, {
-      onMessage: (m) => void this.handle(m).catch((e) => this.output.appendLine(`Error handling ${m?.type}: ${(e as Error).stack ?? e}`)),
+    return LessonPanel.show(this.context.extensionUri, this.theme, {
+      onMessage: (m) => void this.handle(m).catch((e) => this.unexpected(e, m?.type)),
       onDispose: () => {
         this.setupReady = false;
-        this.running?.controller.abort();
-        this.session = undefined;
+        this.stopBuild();
+        this.leave();
+        this.screen = undefined;
         for (const id of [...this.dialogs.keys()]) this.closeDialog(id);
       },
     });
+  }
+
+  /** Logs an error that nothing else dealt with, and says that something went wrong. */
+  private unexpected(e: unknown, doing = 'the lesson'): void {
+    this.output.appendLine(`Error (${doing}): ${e instanceof Error ? (e.stack ?? e.message) : String(e)}`);
+    void vscode.window.showErrorMessage(withReason('Something went wrong in Learn to Code!', e), 'Show details').then((choice) => choice && this.output.show());
   }
 
   /** Sends a message to the panel if it's open. */
@@ -1074,9 +1309,13 @@ export class Controller {
     return projectsRoot(this.setting('projectsFolder'));
   }
 
-  /** Reads a learnToCode setting. */
+  /**
+   * Reads a learnToCode setting that's a text; one of another kind, written into settings.json by hand, counts as not set.
+   * A path pasted from Explorer (Copy as path) has quotes around it.
+   */
   private setting(name: string): string | undefined {
-    return vscode.workspace.getConfiguration('learnToCode').get<string>(name) || undefined;
+    const value = this.unsaved.get(name) ?? vscode.workspace.getConfiguration('learnToCode').get<unknown>(name);
+    return typeof value === 'string' ? value.trim().replace(/^"(.*)"$/, '$1').trim() || undefined : undefined;
   }
 }
 
@@ -1103,6 +1342,11 @@ function pastFirstVisible(project: Project, index: number): boolean {
   return at >= 0 && index > at;
 }
 
+/** Opens a folder in a new VS Code window. */
+function openWindow(folder: string): void {
+  void vscode.commands.executeCommand('vscode.openFolder', vscode.Uri.file(folder), { forceNewWindow: true });
+}
+
 /** Moves the preview under the lesson, or back beside it, unless the learner has other editors open next to them. */
 async function movePreview(to: 'under' | 'beside'): Promise<void> {
   const groups = vscode.window.tabGroups;
@@ -1117,12 +1361,11 @@ function withReason(text: string, e: unknown): string {
 }
 
 /** Turns a build failure into the error screen's message and buttons. */
-function errorMessage(e: unknown, model: string): ToWebview {
+function errorMessage(e: unknown): ToWebview {
   if (e instanceof ClaudeError && e.kind === 'limit') {
-    const when = e.resetsAt ? ` It resets at ${new Date(e.resetsAt * 1000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}.` : '';
+    const when = e.resetsAt ? ` It resets ${resetTime(e.resetsAt)}.` : '';
     return { type: 'error', title: 'Usage limit reached', message: `${e.message}${when}`, actions: ['home'] };
   }
-  if (e instanceof ClaudeError && e.kind === 'model') return { type: 'modelError', model, reason: e.message, fallback: model === 'sonnet' ? undefined : 'sonnet' };
   const actions: ErrorAction[] = e instanceof YouTubeError ? ['retry', 'videoFile', 'home'] : ['retry', 'home'];
   if (e instanceof UserError) return { type: 'error', message: e.message, actions };
   const message = `Something went wrong: ${e instanceof Error ? e.message : String(e)} (details are in the “Learn to Code!” output panel).`;

@@ -1,3 +1,4 @@
+import { runLanguage } from '../../../shared/languages';
 import type { Lesson } from '../../../shared/lesson';
 import { formatDuration, plural } from '../../../shared/messages';
 import { questionStats, unfinishedProjects, type Progress } from '../../../shared/progress';
@@ -5,14 +6,14 @@ import { isCodeStep } from '../../../shared/replay';
 import { mainHtmlFile } from '../../../shared/visible';
 import { send } from '../vscode';
 
-type Props = { lesson: Lesson; progress: Progress; projectId: string; pending: string[]; onProject(id: string): void };
+type Props = { lesson: Lesson; progress: Progress; projectId: string; pending: string[]; onProject(id: string): void; onSkipped(): void }; // onSkipped: back to the first skipped step
 
 /**
  * Congratulations: stats including skipped steps, and for a concept lesson how the
- * questions went; Open folder, Open in browser and Home. With mini lessons: "Calculator done: 3 of 5 projects", then
+ * questions went; Open folder, Open in browser or Run, and Home. With mini lessons: "Calculator done: 3 of 5 projects", then
  * the next project or Home.
  */
-export function Complete({ lesson, progress, projectId, pending, onProject }: Props) {
+export function Complete({ lesson, progress, projectId, pending, onProject, onSkipped }: Props) {
   const project = lesson.projects.find((p) => p.id === projectId)!;
   const stats = progress.projects[projectId];
   const multi = lesson.projects.length > 1 || pending.length > 0;
@@ -33,14 +34,14 @@ export function Complete({ lesson, progress, projectId, pending, onProject }: Pr
       <h1>{multi ? `${project.title} done: ${done} of ${lesson.projects.length + pending.length} projects` : concepts ? `You finished ${project.title}!` : `You built ${project.title}!`}</h1>
       <p>
         {skipped
-          ? 'Nice work. You can go back to the steps you skipped any time.'
+          ? `Nice work. You can still do the ${skipped === 1 ? 'step' : 'steps'} you skipped.`
           : concepts
             ? 'You typed the examples and answered the questions yourself.'
             : `You typed ${filledIn ? 'all of your part' : 'every line'} yourself. That’s real coding.`}
       </p>
       <ul className="checklist">
-        {checked.map((o) => (
-          <li key={o}>
+        {checked.map((o, i) => (
+          <li key={i}>
             <span aria-hidden="true">✓ </span>
             {o}
           </li>
@@ -59,12 +60,22 @@ export function Complete({ lesson, progress, projectId, pending, onProject }: Pr
         </p>
       )}
       <div className="row">
+        {skipped > 0 && (
+          <button className="secondary" onClick={onSkipped}>
+            {skipped === 1 ? 'Go back to the skipped step' : 'Go back to the skipped steps'}
+          </button>
+        )}
         <button className="secondary" onClick={() => send({ type: 'openFolder' })}>
           Open folder
         </button>
         {mainHtmlFile(project.files) && (
           <button className="secondary" onClick={() => send({ type: 'openInBrowser' })}>
             Open in browser
+          </button>
+        )}
+        {runLanguage(project) && (
+          <button className="secondary" onClick={() => send({ type: 'run' })}>
+            Run your program
           </button>
         )}
         {!left.length && (

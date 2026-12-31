@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { open, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { probeDuration, type Ffmpeg } from '../media/ffmpeg';
+import { UserError } from '../proc';
 
 export const VIDEO_EXTENSIONS = ['mp4', 'mkv', 'webm', 'mov', 'avi', 'm4v', 'wmv', 'flv'];
 
@@ -40,8 +41,11 @@ export function titleFromFileName(fileName: string): string {
 /** Reads what Learn to Code needs to know about a local video file. */
 export async function readVideoFile(file: string, tools: Ffmpeg, signal?: AbortSignal): Promise<FileSource> {
   const fileName = path.basename(file);
+  const fingerprint = await fingerprintFile(file).catch((e: NodeJS.ErrnoException) => {
+    throw new UserError(e.code === 'ENOENT' ? `“${fileName}” wasn’t found. It may have been moved or deleted.` : `“${fileName}” can’t be opened (${e.code}). Another program may be using it, or it’s still being copied or downloaded.`);
+  });
   return {
-    fingerprint: await fingerprintFile(file),
+    fingerprint,
     fileName,
     path: file,
     title: titleFromFileName(fileName),

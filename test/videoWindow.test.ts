@@ -12,6 +12,7 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', (l
   const say = (what) => console.log(JSON.stringify(what));
   if (videoId === 'no-browser') { say({ error: 'no Chrome or Edge' }); process.exit(); }
   if (videoId === 'crash') process.exit(1);
+  if (videoId === 'cut-off') { process.stdout.write('{"did":"ope'); process.exit(1); }
   console.log('something that is not an answer');
   if (!asked++) say({ did: 'opened', width: 640 });
   else say({ did: 'jumped', width: 0 });
@@ -62,11 +63,17 @@ describe('the video window', () => {
     expect(lines[0]).toMatch(/couldn’t open .* \(no Chrome or Edge\)\.$/);
     await once(started[0], 'close');
     expect(await video.show('crash', 0)).toBeUndefined();
+    expect(await video.show('cut-off', 0)).toBeUndefined();
     expect(await video.show('z0E22a4tR2A', 0)).toBe(640);
-    expect(started).toHaveLength(3);
+    expect(started).toHaveLength(4);
 
     expect(await new VideoWindow(() => undefined, closed, () => undefined).show('z0E22a4tR2A', 0)).toBeUndefined(); // not Windows
     expect(await new VideoWindow(() => spawn('no-such-program'), closed, () => undefined).show('z0E22a4tR2A', 0)).toBeUndefined();
+    const blocked = () => {
+      throw new Error('spawn UNKNOWN'); // what Node does when a rule on the computer forbids PowerShell
+    };
+    expect(await new VideoWindow(blocked, closed, (line) => lines.push(line)).show('z0E22a4tR2A', 0)).toBeUndefined();
+    expect(lines).toContain('Video window: couldn’t start PowerShell (spawn UNKNOWN).');
   });
 
   it('notices when the video is closed, and opens it again for the next link', async () => {

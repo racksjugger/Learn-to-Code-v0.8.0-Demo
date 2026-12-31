@@ -12,7 +12,7 @@ export default defineConfig({
     outDir: '../media',
     emptyOutDir: true,
     target: 'es2022',
-    chunkSizeWarningLimit: 1000, // React + CodeMirror, loaded from disk by the webview
+    chunkSizeWarningLimit: 1600, // React + CodeMirror, loaded from disk by the webview
     cssCodeSplit: false, // emit media/webview.css; otherwise the IIFE injects a <style> tag that the CSP blocks
     rollupOptions: {
       input: fileURLToPath(new URL('webview/src/main.tsx', import.meta.url)),

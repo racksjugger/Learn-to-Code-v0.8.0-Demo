@@ -3,7 +3,8 @@
 // Env vars: LESSON_MODEL (opus), VERIFY_MODEL (haiku), SCREEN_MODEL (haiku), MINIMUM (e.g. 90), SCREEN (1 = check the
 // screen, default 1), AUDIO (1 = transcribe the audio), FRESH (1 = ignore a saved lesson), PROJECTS (all | one:N),
 // REQUEST (a lesson request), YOUTUBE_URL (credit for a video file), CACHE_DIR (.cache/cli), and tool paths CLAUDE_PATH,
-// AGENT_REACH_PATH, YT_DLP_PATH, FFMPEG_PATH, WHISPER_PATH, WHISPER_MODEL.
+// AGENT_REACH_PATH, YT_DLP_PATH, FFMPEG_PATH, WHISPER_PATH, WHISPER_MODEL, LANGUAGE_PATHS (JSON: {"c": "…\\gcc.exe"}).
+// A language that isn't on this PC isn't asked about: its lesson is built without it.
 import { existsSync } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -47,6 +48,8 @@ async function main(): Promise<void> {
         whisperPath: env.WHISPER_PATH,
         whisperModel: env.WHISPER_MODEL,
         ytDlpConfigDir: path.join(cacheDir, 'yt-dlp-config'),
+        languagePaths: () => JSON.parse(env.LANGUAGE_PATHS || '{}') as Record<string, string>,
+        resources: path.join(__dirname, '..', 'resources'),
       },
       verifyModel: env.VERIFY_MODEL || 'haiku',
       screenModel: env.SCREEN_MODEL || 'haiku',
@@ -63,6 +66,7 @@ async function main(): Promise<void> {
         return answer;
       },
       closeDialog: () => {},
+      getLanguage: async () => false,
       onPartial: (l, pending) => console.log(`  Mini lesson ready: ${l.projects.at(-1)?.title}. Still building: ${pending.join(', ')}`),
     },
   );

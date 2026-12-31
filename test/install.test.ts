@@ -1,12 +1,31 @@
-import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { execFile, spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { SetupItem } from '../shared/messages';
+import { TOOLCHAINS } from '../src/code/toolchains';
 import { AGENT_REACH_WHEEL, WHISPER_MODEL, WHISPER_ZIP, INSTALL_STEPS, installSteps, mergePath, powershellPath, readProgress, refreshPath, scriptArgs } from '../src/install';
 
 const SCRIPT = path.join(__dirname, '..', 'resources', 'install.ps1');
+
+const PUBLISHERS: Record<string, string> = {
+  gcc: 'https://github.com/skeeto/w64devkit/releases/download/',
+  bash: 'https://github.com/git-for-windows/git/releases/download/',
+  java: 'https://github.com/adoptium/temurin25-binaries/releases/download/',
+  dotnet: 'https://builds.dotnet.microsoft.com/dotnet/Sdk/',
+  go: 'https://go.dev/dl/',
+  php: 'https://downloads.php.net/~windows/releases/archives/',
+  ruby: 'https://github.com/oneclick/rubyinstaller2/releases/download/',
+  lua: 'https://downloads.sourceforge.net/project/luabinaries/',
+  rust: 'https://static.rust-lang.org/dist/',
+  kotlin: 'https://github.com/JetBrains/kotlin/releases/download/',
+  r: 'https://cloud.r-project.org/bin/windows/base/old/',
+  julia: 'https://julialang-s3.julialang.org/bin/winnt/x64/',
+  dart: 'https://storage.googleapis.com/dart-archive/channels/stable/release/',
+};
 
 /** A setup check line with the given state and Install all steps. */
 function item(id: string, ok: boolean, steps?: SetupItem['steps']): SetupItem {
@@ -54,6 +73,27 @@ describe('Install all', () => {
     expect(text).toContain(`$WhisperUrl = '${WHISPER_ZIP}'`);
     expect(text).toContain(`$ModelUrl = '${WHISPER_MODEL}'`);
   });
+
+  it('keeps the scripts that run programs ASCII too', () => {
+    for (const name of ['run.ps1', 'run-r.R']) expect(readFileSync(path.join(path.dirname(SCRIPT), name)).every((b) => b < 0x80), name).toBe(true);
+  });
+
+  it('downloads a language only from its publisher, over HTTPS, with a pinned SHA-256', () => {
+    const table = /\$Languages = @\{([\s\S]*?)\n\}/.exec(readFileSync(SCRIPT, 'utf8'))![1];
+    const rows = [...table.matchAll(/^  '([a-z]+)' = @\{([\s\S]*?)^  \}/gm)];
+    for (const [, step, row] of rows) {
+      const urls = row.match(/https:\/\/[^' ]+(?=')/g) ?? [];
+      expect(urls.every((url) => url.startsWith(PUBLISHERS[step])), step).toBe(true);
+      expect(row.match(/'[0-9a-f]{64}'/g), step).toHaveLength(urls.length);
+      const folder = /Folder = '([\w-]+)'/.exec(row)![1];
+      const program = /Test = @\('([^']+)'/.exec(row)![1];
+      // Where the script puts the program is a place that the extension looks in.
+      const chain = TOOLCHAINS.find((t) => t.download?.step === step)!;
+      expect(chain.look({}).some((p) => p?.endsWith(path.join('learn-to-code', folder, ...program.split('\\')))), step).toBe(true);
+    }
+    const steps = TOOLCHAINS.flatMap((t) => (t.download ? [t.download.step] : [])).filter((s) => s !== 'deno');
+    expect(rows.map((r) => r[1]).sort()).toEqual(steps.sort());
+  });
 });
 
 describe.runIf(process.platform === 'win32')('the install script, in a dry run', () => {
@@ -76,6 +116,49 @@ describe.runIf(process.platform === 'win32')('the install script, in a dry run',
     expect(res.code).toBe(0);
     expect(res.progress).toBe([...steps.flatMap((s) => [`start ${s}`, `done ${s}`]), 'end', ''].join('\n'));
     expect(res.output).toContain(`tool install --force`);
+    expect(res.output).toContain('w64devkit-1.23.0.zip'); // a language's download
+  }, 60_000);
+
+  it('works in a folder with any letters, but doesn’t download what couldn’t start from there', () => {
+    vi.stubEnv('LOCALAPPDATA', "C:\\gone\\Zoë O'Brien & 李 [1] $x");
+    expect(dryRun('go,whisper,whisper-model')).toMatchObject({ code: 0, progress: expect.stringMatching(/end\n$/) });
+    for (const step of ['java', 'kotlin', 'gcc']) expect(readProgress(dryRun(step).progress).failed?.why).toMatch(/letters that many programming tools can't read/);
+    vi.stubEnv('LOCALAPPDATA', "C:\\gone\\Bob O'Brien & Co");
+    expect(dryRun('java,gcc').code).toBe(0);
+  }, 60_000);
+
+  it('gives up on a download that stops', () => {
+    expect(dryRun('lua').output).toContain('--connect-timeout 30 --speed-limit 1000 --speed-time 60');
+  }, 60_000);
+
+  it('says what went wrong with a download, also when PowerShell 7 started VS Code', async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'install-test-'));
+    const server = createServer((req, res) => void res.writeHead(req.url === '/gone' ? 404 : 200).end('not Lua')).listen(0, '127.0.0.1');
+    await new Promise((resolve) => server.once('listening', resolve));
+    /** Runs the script's Lua step with another link, in a scratch folder. */
+    const install = async (url: string) => {
+      const script = path.join(dir, 'install.ps1');
+      const link = `http://127.0.0.1:${(server.address() as AddressInfo).port}/${url}`;
+      writeFileSync(script, readFileSync(SCRIPT, 'utf8').replace(/https:\/\/downloads\.sourceforge\.net\/[^']+/, link));
+      const progress = path.join(dir, 'progress.txt');
+      writeFileSync(progress, '');
+      await new Promise((resolve) => execFile(powershellPath(), ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', script, '-Steps', 'lua', '-Progress', progress], { windowsHide: true }, resolve).stdin?.end());
+      return readProgress(readFileSync(progress, 'utf8')).failed?.why;
+    };
+    try {
+      vi.stubEnv('LOCALAPPDATA', path.join(dir, 'local'));
+      // What PowerShell 7 has under the name of one of Windows PowerShell's own modules.
+      const module = path.join(dir, 'modules', 'Microsoft.PowerShell.Utility');
+      mkdirSync(module, { recursive: true });
+      writeFileSync(path.join(module, 'Microsoft.PowerShell.Utility.psd1'), "@{ ModuleVersion = '7.0.0.0'; CompatiblePSEditions = @('Core'); CmdletsToExport = @('Get-FileHash') }");
+      vi.stubEnv('PSModulePath', `${path.dirname(module)};${path.join(process.env.SystemRoot!, 'System32', 'WindowsPowerShell', 'v1.0', 'Modules')}`);
+      expect(await install('lua')).toMatch(/isn't the expected file \(its SHA-256 is [0-9A-F]{64}\)/);
+      expect(await install('gone')).toMatch(/curl exit code 22\)\. The website didn't give the file/);
+      expect(readdirSync(dir)).not.toContain('local'); // nothing was installed
+    } finally {
+      server.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
   }, 60_000);
 
   it('stops at a step that fails, saying why, and exits with 1 without waiting for Enter', () => {

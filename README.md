@@ -1,18 +1,18 @@
 # Learn to Code!
 
-A VS Code extension that turns a coding tutorial video (a YouTube link or a video file) into a lesson you can understand. A video that builds a project becomes a **type-along lesson**: you type the project step by step. A video that explains ideas becomes a **concept lesson**: each idea is explained, you type a short example, and you answer the questions.
+A VS Code extension that turns a coding tutorial video (a YouTube link or a video file) into a lesson you can understand. A video that builds a project becomes a **type-along lesson**: you type the project step by step. A video that explains ideas becomes a **concept lesson**: each idea is explained, you type a short example, and you answer the questions. Both work in almost any [programming language](#programming-languages).
 
 ## Demo
 
 ![Learn to Code! demo video: installation, setup and a lesson](demo/demo-preview.webp)
 
-Installation, setup and a lesson in 2 minutes (no sound, captions on screen). To pause it or see it sharper, [download the video](https://github.com/racksjugger/Learn-to-Code-v0.8.0-Demo/raw/main/demo/learn-to-code-demo.mp4) (7 MB). The example lesson is built from [“Build this stopwatch with JavaScript!”](https://www.youtube.com/watch?v=d8-LGhKtzRw) by Bro Code.
+Installation, setup and a lesson in 2 minutes (no sound, captions on screen). To pause it or see it sharper, [download the video](https://github.com/racksjugger/Learn-to-Code/raw/main/demo/learn-to-code-demo.mp4) (7 MB). The example lesson is built from [“Build this stopwatch with JavaScript!”](https://www.youtube.com/watch?v=d8-LGhKtzRw) by Bro Code.
 
 ## Install
 
 You need Windows 10 or 11, VS Code 1.103 or newer, and a Claude Pro, Max, Team or Enterprise plan to build lessons. The sample lessons need no plan and no setup.
 
-1. Download `learn-to-code-0.8.0.vsix` from this repository. In VS Code, open the Command Palette (`Ctrl+Shift+P`), run **Extensions: Install from VSIX…** and pick the file.
+1. Download `learn-to-code-0.9.1.vsix` from this repository. In VS Code, open the Command Palette (`Ctrl+Shift+P`), run **Extensions: Install from VSIX…** and pick the file.
 2. Click the graduation cap in the Activity Bar (the left edge). Home opens, and its **Setup** box lists what's missing.
 3. Click **Install all**, then **Install**. A terminal in VS Code installs everything into your Windows account, without administrator rights. The downloads include a speech model of about 550 MB. When your browser opens, log in with your Claude account.
 4. When Setup says **ready to build lessons**, paste a YouTube link and press **Build lesson**.
@@ -44,21 +44,43 @@ How long Whisper took for a 93-second video on the test laptop (the first run on
 
 ## Using it
 
-1. To open Home, click the graduation cap in the Activity Bar (the left edge) or **Learn to Code** in the status bar, or run **Learn to Code: New Lesson** from the Command Palette (`Ctrl+Shift+P`). On Home:
+1. To open Home, click the graduation cap in the Activity Bar (the left edge) or **Learn to Code!** in the status bar, or run **Learn to Code!: New Lesson** from the Command Palette (`Ctrl+Shift+P`). On Home:
    - **Paste a YouTube link** and press **Build lesson**. With the default options, Opus writes the lesson and the video's screen is read to check it. A 10-minute tutorial takes a few minutes. Whether it becomes a type-along or a concept lesson is decided for you (see below).
    - **Open Lesson** scrolls down to **Continue Lesson**. A lesson that isn't listed there (moved, or from another computer) can be added with **Upload Lesson**: pick its folder. A shared `lesson.json` opens from the link under the list.
    - **Open Video File** builds a lesson from a video on your computer, with no YouTube needed.
    - **Try a sample lesson** (**type-along** or **concepts**) needs no setup. The concept sample's written answers are checked by Claude.
-2. Press **Start**. The project folder is created in `Documents\Learn to Code\<lesson>`, and its code files follow your progress. **Save & exit** returns to Home; **Continue Lesson** picks up where you left off. **Show preview** / **Close preview** opens or closes the live page beside the lesson. What the code prints with `console.log` shows in a **Console** strip at the bottom of it.
+   - **Theme**, at the top right, changes the colors: Dark, Light, High contrast, or the same as VS Code.
+2. Press **Start**. The project folder is created in `Documents\Learn to Code\<lesson>`, and its code files follow your progress. **Save & exit** returns to Home; **Continue Lesson** picks up where you left off. **Show preview** / **Close preview** opens or closes the live page beside the lesson. What the code prints with `console.log` shows in a **Console** strip at the bottom of it. Lessons without a web page have **Run** instead (see below).
 3. The **▶** links (Watch this part, the topic times) open the video at that moment in your own browser, signed in. VS Code moves to the left half of the screen, and the video goes on the right, in a window without tabs.
    - Later links jump within that window. Close it, and VS Code gets its old place back.
    - On a small screen the preview closes to make room. **Show preview** then opens it under the lesson.
    - This needs Windows, with Chrome or Edge as the default browser. Otherwise the links open in an ordinary browser tab.
-4. Each lesson card is tagged **Type-Along** or **Concepts** and has a **⋯** menu: **Duplicate** (a copy in a new folder, with or without your progress), **Remove from list** (the folder stays), **Rename** (the lesson and its folder; an empty name brings back the original one), **Show folder**, and **Delete** (the folder goes to the Recycle Bin, after you confirm). Finished lessons have **Repeat**: **Make a Copy** starts again in a new folder, and **Start Over** resets the same folder (its code goes to the Recycle Bin when you press Start). The lists show 5 lessons per page.
+4. Each lesson card is tagged **Type-Along** or **Concepts**, then with the lesson's languages. It has a **⋯** menu: **Duplicate** (a copy in a new folder, with or without your progress), **Remove from list** (the folder stays), **Rename** (the lesson and its folder; an empty name brings back the original one), **Show folder**, and **Delete** (the folder goes to the Recycle Bin, after you confirm). Finished lessons have **Repeat**: **Make a Copy** starts again in a new folder, and **Start Over** resets the same folder (its code goes to the Recycle Bin when you press Start). The lists show 5 lessons per page.
+
+## Programming languages
+
+A lesson can be about almost any language. What else you get depends on which one it is:
+
+| Languages | The lesson's code is checked for mistakes | Try your code |
+|---|---|---|
+| HTML, CSS, JavaScript | Yes | Preview |
+| Python, TypeScript, SQL, PowerShell | Yes | Run |
+| C, C++, Java, C#, Go, PHP, Ruby, Lua, Rust, Kotlin, R, Julia, Dart, Bash | Yes, once you have the language | Run |
+| Any other, such as Swift, Haskell or Scala | No, and the lesson says so | No |
+
+The first time a video needs a language that isn't on your PC, you're asked what to do:
+
+- **Download** installs it into your Windows account, without administrator rights, from its publisher. That's between 0.4 MB (Lua) and about 300 MB (C#, Julia), and the popup says how much. Then the lesson is built, and later videos in that language don't ask.
+- **I already have it…** is for a language that's on your PC but wasn't found. Pick its program, such as `gcc.exe`.
+- **Build without it** isn't recommended. Nothing checks the lesson's code, so it can have mistakes that look like yours, and there's no Run.
+
+**Run** starts the program you've typed so far in a terminal, where it can also ask you questions. Press `Ctrl+C` there to stop it.
+
+To remove a language, delete its folder in `%LOCALAPPDATA%\Programs\learn-to-code`. Ruby and R have to be uninstalled from Windows' list of apps instead.
 
 ## Concept lessons
 
-A video that teaches HTML, CSS or JavaScript ideas without building a project becomes a concept lesson, for example Bro Code's "Learn CSS flexbox in 10 minutes!". It goes through the video's topics in order:
+A video that teaches programming ideas without building a project becomes a concept lesson, for example Bro Code's "Learn CSS flexbox in 10 minutes!". It goes through the video's topics in order:
 
 1. **Learn**: the idea in plain words, with ▶ a link to that part of the video. If the video says something wrong or out of date, a **Heads up** note says what's right today.
 2. **Type the example**: a few lines of example code, checked like a type-along step. When the video shows code, the example is the video's own code (read off the screen).
@@ -82,7 +104,9 @@ While building, every question is checked: its words must be found in the video'
 
 - **What's shared**: there's no account, tracking or ads. To build a lesson, Claude gets the video's title, description and words, pictures of its screen, and your lesson request. It also gets your written answers, to check them. All of that goes through your own Claude Code login.
 - **Lessons from other people**: open them only if you trust the person, because a lesson can contain any code. The preview keeps that code away from your files, your clipboard and VS Code, but it can use the internet and see the pictures and sounds in the lesson's folder. Your browser doesn't seal the page off like that.
-- **Don't double-click a lesson's `.js` files.** Windows would run them as programs.
+- **Run isn't sealed off either.** A program can do anything on your PC that you can, so it only starts when you click Run, and a lesson that wasn't built on your PC asks first. SQL is the exception: it runs in a database in memory, and can't use your files or the internet.
+- **Building a lesson never runs its program.** The language only checks the code. SQL is tried out, but in an empty database in memory.
+- **Don't double-click a lesson's code files.** Windows would run some of them as programs, such as `.js`, and `.py` if you have Python.
 
 ## Development
 
@@ -93,12 +117,13 @@ To run it from the source code instead of the `.vsix` (this needs Node.js 18+), 
 | `npm test` | Unit tests |
 | `npm run typecheck` | TypeScript type check |
 | `npm run build` | Bundles `dist/extension.js` (esbuild) and `media/webview.*` (Vite) |
-| `npm run dev:webview` | Opens the screens in your browser with fake data; add `#home`, `#setup`, `#ready`, `#installing`, `#install-failed`, `#first-run`, `#many`, `#open-lesson`, `#delete`, `#duplicate`, `#repeat`, `#building`, `#attempts`, `#intro`, `#request`, `#lesson`, `#filled`, `#skipping`, `#mini`, `#dialog`, `#error` or `#model-error` to the URL, or for concept lessons `#concepts`, `#learn`, `#choice`, `#short`, `#short-text` or `#concepts-done` (short answers are checked in the browser, standing in for Claude) |
+| `npm run dev:webview` | Opens the screens in your browser with fake data; add `#home`, `#setup`, `#ready`, `#installing`, `#install-failed`, `#first-run`, `#many`, `#open-lesson`, `#delete`, `#duplicate`, `#repeat`, `#building`, `#attempts`, `#intro`, `#request`, `#lesson`, `#filled`, `#skipping`, `#mini`, `#dialog`, `#error` or `#model-error` to the URL. For concept lessons: `#concepts`, `#learn`, `#choice`, `#short`, `#short-text` or `#concepts-done` (short answers are checked in the browser, standing in for Claude). For languages: `#logos`, `#language`, `#language-failed`, `#without`, `#unchecked`, `#run`, `#run-ask` or `#run-done` |
 | `npm run test-video` | Makes a short synthetic tutorial video (code frames and Windows text-to-speech) in `.cache/test-video/`, with the exact expected files. Add `-- multi` for a two-project video, or `-- concepts` for a concept video (slides, no code on screen) |
-| `node dist/cli.js <youtube-url or video-file> [out.json]` | Builds a lesson from a terminal. Environment variables: `LESSON_MODEL`, `VERIFY_MODEL`, `SCREEN_MODEL`, `MINIMUM`, `SCREEN=0`, `AUDIO=1`, `FRESH=1`, `REQUEST`, `PROJECTS=all\|one:N`, `CACHE_DIR` |
+| `node dist/cli.js <youtube-url or video-file> [out.json]` | Builds a lesson from a terminal. Environment variables: `LESSON_MODEL`, `VERIFY_MODEL`, `SCREEN_MODEL`, `MINIMUM`, `SCREEN=0`, `AUDIO=1`, `FRESH=1`, `REQUEST`, `PROJECTS=all\|one:N`, `CACHE_DIR`, `LANGUAGE_PATHS` (JSON, such as `{"c": "D:\\mingw64\\bin\\gcc.exe"}`). It never asks about a language: a lesson in one that isn't on the PC is built without it |
+| `npm run notices` | Updates `resources/third-party-notices.txt`, the licences of the bundled packages. Run it after changing dependencies |
 | `npm run package` | Makes a `.vsix` you can install with **Extensions: Install from VSIX…** |
 
-Settings (`learnToCode.*`): `lessonModel` (also set from Home), `verifyModel` (default `haiku`), `screenModel` (default `haiku`), `projectsFolder`, `openHomeOnStartup` (open Home when VS Code starts; the F5 window always does), `claudePath`, `agentReachPath`, `ytDlpPath`, `ffmpegPath`, `whisperPath`, `whisperModel`. Empty paths are found automatically. The **Learn to Code!** output panel logs each step, with time and tokens for each Claude call.
+Settings (`learnToCode.*`): `lessonModel` (also set from Home), `verifyModel` (default `haiku`), `screenModel` (default `haiku`), `projectsFolder`, `openHomeOnStartup` (open Home when VS Code starts; the F5 window always does), `claudePath`, `agentReachPath`, `ytDlpPath`, `ffmpegPath`, `whisperPath`, `whisperModel`, `languagePaths` (filled in by **I already have it…**), `theme` (also set from Home). Empty paths are found automatically. The **Learn to Code!** output panel logs each step, with time and tokens for each Claude call.
 
 Private data stays in VS Code's storage for the extension: captions, speech, screen code, lessons, and the list of project folders. Project folders only ever get your code and `.learn-to-code\` (`lesson.json`, `progress.json` and its backup), never transcripts, frames or video.
 
@@ -124,7 +149,14 @@ Private data stays in VS Code's storage for the extension: captions, speech, scr
 - **"ffmpeg wasn't found" or "Whisper wasn't found"**: click **Install all** on Home, or set `learnToCode.ffmpegPath`, `learnToCode.whisperPath` and `learnToCode.whisperModel`.
 - **"Claude Code isn't logged in"**: click **Install all** on Home, or run `claude` in a terminal and log in.
 - **"Couldn't use Opus"**: your plan may not include that model. Pick another model on Home.
+- **"It's downloaded, but Windows didn't start gcc.exe"** (or another program): an antivirus may have blocked the new program. Allow it there, then try again.
+- **Run shows nothing for half a minute**: some antiviruses, such as Avast, try every new program before they let it start. That happens in C, C++, Go and Rust, once each time your code has changed. Just wait.
+- **Run compiles your program, but Windows doesn't start it**: an antivirus can also block a program that you made a moment ago. Allow it there, then click Run again.
+
+## Credits
+
+The licences of the bundled open-source packages are in `resources/third-party-notices.txt`, and the language logos are credited in `resources/logo-credits.md`. Setup downloads the other tools from their own publishers.
 
 ## Limits
 
-Plain HTML, CSS and JavaScript only, and English speech. Videos over an hour show a warning but still build. The preview can't open links, send forms, or ask questions with `prompt()` or `confirm()`: open the page in your browser for those.
+English speech only. Frameworks, game engines and app projects aren't supported (React, Django, Unity, Android). A package that a program needs, such as pygame, has to be installed by hand: the lesson's intro names it. Web pages in PHP and TypeScript have no preview. In a Dart program, letters with accents that you type come out wrong unless its code uses `readLineSync(encoding: utf8)`; that's how Dart works on Windows. Videos over an hour show a warning but still build. The preview can't open links, send forms, or ask questions with `prompt()` or `confirm()`: open the page in your browser for those.

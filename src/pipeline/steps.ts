@@ -73,14 +73,14 @@ export function buildSteps(files: ProjectFile[], plan: PlannedStep[], durationSe
   }
   if (missed) repairs.push(`${missed} line(s) weren’t in any step; they were added to the nearest step.`);
 
-  /** Returns the lines (0-based) that a planned step types. */
-  const linesOf = (si: number) => (owner.get(all[si].file) ?? []).flatMap((o, i) => (o === si ? [i] : []));
-  const canSkip = all.some((p, si) => !p.skip && linesOf(si).length);
+  const linesOf: number[][] = all.map(() => []); // the lines (0-based) that each planned step types
+  for (const own of owner.values()) own.forEach((si, i) => linesOf[si].push(i));
+  const canSkip = all.some((p, si) => !p.skip && linesOf[si].length);
   if (!canSkip) repairs.push('Every step with code was to be skipped, so none of them is.');
   const isSkipped = (si: number) => canSkip && !!all[si].skip;
   // Code skipped at the end is filled in before the last step that's shown, so the project is complete after it.
   const order = all.map((_, si) => si);
-  const last = order.filter((si) => !isSkipped(si) && (linesOf(si).length || !all[si].lines.length)).pop()!;
+  const last = order.filter((si) => !isSkipped(si) && (linesOf[si].length || !all[si].lines.length)).pop()!;
   order.push(...order.splice(order.indexOf(last), 1));
 
   const typed = new Map(files.map((f) => [f.path, new Array<boolean>(f.lines.length).fill(false)]));
@@ -102,7 +102,7 @@ export function buildSteps(files: ProjectFile[], plan: PlannedStep[], durationSe
   for (const si of order) {
     const planned = all[si];
     const file = byPath.get(planned.file);
-    const mine = linesOf(si);
+    const mine = linesOf[si];
     if (isSkipped(si)) {
       if (file && mine.length) given.push(...splitAtTyped(mine, typed.get(file.path)!).map((block) => put(file, block)));
       continue;

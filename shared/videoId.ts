@@ -1,29 +1,19 @@
 // YouTube link parsing, shared so the webview can check links as they're typed.
 
 const VIDEO_ID = /^[A-Za-z0-9_-]{11}$/;
+// A link to a video, wherever it is in a text, and whatever comes before or after the ID. As part of another link, "?v=" is
+// written "%3Fv%3D". An embedded playlist or channel has a word of 11 letters where a video's ID would be.
+const VIDEO_LINK = /(?<![\w-])(?:youtu\.be\/|youtube(?:-nocookie)?\.com\/(?:(?:embed|shorts|live|v|e)\/|\S*(?:[?&]|%3F|%26)v(?:=|%3D)))(?!videoseries|live_stream)([\w-]{11})(?![\w-])/i;
 
 /** Returns true for a well-formed 11-character YouTube video ID. */
 export function isVideoId(id: string): boolean {
   return VIDEO_ID.test(id);
 }
 
-/** Extracts the 11-character video ID from a YouTube link (watch, youtu.be, shorts, embed, live) or a bare ID. */
+/** Extracts the 11-character video ID from a YouTube link (watch, youtu.be, shorts, embed, live), also in a longer text, or a bare ID. */
 export function parseVideoId(input: string): string | null {
   const s = input.trim();
-  if (VIDEO_ID.test(s)) return s;
-  let url: URL;
-  try {
-    url = new URL(/^https?:\/\//i.test(s) ? s : `https://${s}`);
-  } catch {
-    return null;
-  }
-  const host = url.hostname.toLowerCase().replace(/^(www|m|music)\./, '');
-  let id: string | null = null;
-  if (host === 'youtu.be') id = url.pathname.split('/')[1] ?? null;
-  else if (host === 'youtube.com' || host === 'youtube-nocookie.com') {
-    id = url.pathname === '/watch' ? url.searchParams.get('v') : (url.pathname.match(/^\/(?:embed|shorts|live|v)\/([^/]+)/)?.[1] ?? null);
-  }
-  return id && VIDEO_ID.test(id) ? id : null;
+  return VIDEO_ID.test(s) ? s : (VIDEO_LINK.exec(s.slice(0, 5000))?.[1] ?? null); // cut, because looking through a huge text takes minutes
 }
 
 /** Builds the watch link for a video, optionally starting at a number of seconds. */

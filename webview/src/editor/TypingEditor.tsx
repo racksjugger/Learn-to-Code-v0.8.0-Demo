@@ -15,6 +15,8 @@ export type TypingEditorHandle = {
   typed(): string;
   /** Underlines the character at `offset` inside the zone (or marks the spot if something is missing). */
   markError(offset: number): void;
+  /** Puts the cursor in the editor. */
+  focus(): void;
 };
 
 type Handlers = { onCheck(): void; onBlocked(reason: 'paste' | 'locked'): void; onEdit(): void };
@@ -24,6 +26,7 @@ type Props = Handlers & {
   after: string[];
   filled?: { before: boolean[]; after: boolean[] }; // which of those lines were filled in, from parts the learner asked to skip
   indent: string; // indentation to start the new code with
+  unit: string; // one level of indentation: some spaces, or a tab
   language: Language;
   autoFocus: boolean; // focus the editor when it appears
   answer?: boolean; // a small editor for a short code answer
@@ -40,6 +43,7 @@ class MissingMarker extends WidgetType {
   toDOM(): HTMLElement {
     const el = document.createElement('span');
     el.className = 'cm-missing';
+    el.setAttribute('role', 'img'); // so that its label is read
     el.setAttribute('aria-label', 'Something is missing here');
     return el;
   }
@@ -47,8 +51,8 @@ class MissingMarker extends WidgetType {
 
 /** Underlines the wrong character, or puts a marker where something is missing. */
 function errorDecoration(state: EditorState, pos: number): DecorationSet {
-  const ch = state.doc.sliceString(pos, pos + 1);
-  if (ch && ch !== '\n') return Decoration.set([Decoration.mark({ class: 'cm-wrong' }).range(pos, pos + 1)]);
+  const [ch] = new Intl.Segmenter().segment(state.doc.sliceString(pos, state.doc.lineAt(pos).to)); // all of an emoji, or a letter with its accent
+  if (ch) return Decoration.set([Decoration.mark({ class: 'cm-wrong' }).range(pos, pos + ch.segment.length)]);
   return Decoration.set([Decoration.widget({ widget: new MissingMarker(), side: 1 }).range(pos)]);
 }
 
@@ -99,7 +103,7 @@ function foldFilled(filled: boolean[]): Extension {
   });
 }
 
-const vscodeTheme = EditorView.theme({
+export const vscodeTheme = EditorView.theme({
   '&': {
     color: 'var(--vscode-editor-foreground)',
     backgroundColor: 'var(--vscode-editor-background)',
@@ -110,17 +114,22 @@ const vscodeTheme = EditorView.theme({
   '.cm-scroller': { fontFamily: 'var(--vscode-editor-font-family, monospace)', lineHeight: '1.6' },
   '.cm-content': { caretColor: 'var(--vscode-editorCursor-foreground)' },
   '.cm-cursor, .cm-dropCursor': { borderLeftColor: 'var(--vscode-editorCursor-foreground)', borderLeftWidth: '2px' },
-  '&.cm-focused .cm-selectionBackground, .cm-selectionBackground, .cm-content ::selection': {
-    backgroundColor: 'var(--vscode-editor-selectionBackground)',
+  // As long as CodeMirror's own rule for an editor with focus, whose pale color would win otherwise.
+  '&.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground, .cm-selectionBackground, .cm-content ::selection': {
+    backgroundColor: 'var(--selection)',
   },
   '.cm-gutters': { backgroundColor: 'var(--vscode-editor-background)', color: 'var(--vscode-editorLineNumber-foreground)', border: 'none' },
   '.cm-activeLine': { backgroundColor: 'var(--vscode-editor-lineHighlightBackground, transparent)' },
   '.cm-activeLineGutter': { backgroundColor: 'transparent', color: 'var(--vscode-editorLineNumber-activeForeground)' },
-  '.cm-matchingBracket': { backgroundColor: 'var(--vscode-editorBracketMatch-background)', outline: '1px solid var(--vscode-editorBracketMatch-border)' },
+  // The same for matching brackets. The themes of Learn to Code! have no colors of VS Code's for them.
+  '&.cm-focused .cm-matchingBracket, .cm-matchingBracket': {
+    backgroundColor: 'var(--vscode-editorBracketMatch-background, var(--selection))',
+    outline: '1px solid var(--vscode-editorBracketMatch-border, var(--border))',
+  },
 });
 
-/** Builds the editor extensions for one step: the editable zone, paste/drop blocking, highlighting and Ctrl+Enter. */
-function typingExtensions(zone: Zone, language: Language, handlers: Handlers, answer: boolean): { extensions: Extension[]; zoneField: StateField<Zone> } {
+/** Builds the editor extensions for one step: the editable zone, paste/drop blocking, highlighting, indentation and Ctrl+Enter. */
+function typingExtensions(zone: Zone, language: Language, unit: string, handlers: Handlers, answer: boolean): { extensions: Extension[]; zoneField: StateField<Zone> } {
   const zoneField = StateField.define<Zone>({
     create: () => zone,
     // Typing at either edge of the zone stays inside it.
@@ -158,10 +167,10 @@ function typingExtensions(zone: Zone, language: Language, handlers: Handlers, an
     indentOnInput(),
     bracketMatching(),
     syntaxHighlighting(classHighlighter),
-    languageSupport(language),
+    languageSupport(language, answer) ?? [],
     vscodeTheme,
-    EditorState.tabSize.of(2),
-    indentUnit.of('  '),
+    EditorState.tabSize.of(unit === '\t' ? 4 : unit.length),
+    indentUnit.of(unit),
     Prec.highest(keymap.of([{ key: 'Mod-Enter', run: () => (handlers.onCheck(), true) }])),
     keymap.of([...defaultKeymap, ...historyKeymap, indentWithTab]),
     zoneField,
@@ -174,7 +183,7 @@ function typingExtensions(zone: Zone, language: Language, handlers: Handlers, an
     }),
     EditorView.updateListener.of((u) => u.docChanged && handlers.onEdit()),
     EditorView.contentAttributes.of({
-      'aria-label': answer ? 'Your answer, as code. Press Ctrl+Enter to check it.' : 'Code editor. Type the new code on the highlighted lines.',
+      'aria-label': answer ? 'Your answer, as code. Press Ctrl+Enter to check it. Press Escape, then Tab to leave the editor.' : 'Code editor. Type the new code on the highlighted lines. Press Escape, then Tab to leave the editor.',
       spellcheck: 'false',
       autocorrect: 'off',
       autocapitalize: 'off',
@@ -200,6 +209,7 @@ export const TypingEditor = forwardRef<TypingEditorHandle, Props>(function Typin
     const setup = typingExtensions(
       zone,
       props.language,
+      props.unit,
       {
         onCheck: () => handlers.current.onCheck(),
         onBlocked: (reason) => handlers.current.onBlocked(reason),
@@ -222,6 +232,7 @@ export const TypingEditor = forwardRef<TypingEditorHandle, Props>(function Typin
   }, []); // one editor per step: the parent remounts it with a new key
 
   useImperativeHandle(ref, () => ({
+    focus: () => view.current!.focus(),
     typed() {
       const state = view.current!.state;
       const z = state.field(zoneField.current!);

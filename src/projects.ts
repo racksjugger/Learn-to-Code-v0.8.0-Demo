@@ -1,21 +1,22 @@
 // Project folders: Documents\Learn to Code\<lesson>\ holds the code up to your current step, and
 // .learn-to-code\ holds lesson.json and progress.json. Also the index of known folders, and "Open lesson…".
-import { cp, lstat, mkdir, readdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { cp, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { z } from 'zod';
+import { lessonLanguages } from '../shared/languages';
 import { LessonFileError, parseLessonText, SAFE_PATH, sourceKey, type Lesson, type Project } from '../shared/lesson';
 import type { LessonCard } from '../shared/messages';
 import { lessonComplete, overallStep, type Progress } from '../shared/progress';
 import { replay } from '../shared/replay';
 import { mainHtmlFile } from '../shared/visible';
-import { readJson, writeJson } from './fsutil';
+import { patiently, readJson, readText, updateJson, writeJson } from './fsutil';
 import { run } from './proc';
 
 export const DATA_DIR = '.learn-to-code';
 const PROGRESS_FILE = 'progress.json';
 const PROGRESS_BACKUP = 'progress.backup.json'; // the save before the newest one, read when that one is damaged
-const MAX_LESSON_BYTES = 5_000_000; // a lesson for a 90-minute video takes about 120,000
+const MAX_BYTES = 5_000_000; // a lesson for a 90-minute video takes about 120,000, and its progress less
 
 const StepResultSchema = z.object({ tries: z.number().int().min(0), wrong: z.number().int().min(0), hints: z.number().int().min(0), shown: z.boolean().optional() });
 
@@ -44,18 +45,32 @@ export const ProgressSchema = z.object({
 
 /** Returns the user's Documents folder (following a OneDrive move on Windows), or ~/Documents. */
 export async function documentsFolder(): Promise<string> {
-  if (process.platform === 'win32') {
-    const key = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Shell Folders';
-    const out = await run('reg', ['query', key, '/v', 'Personal'], { notFound: '' }).catch(() => undefined);
-    const found = /Personal\s+REG_\w+\s+(.+)/.exec(out?.stdout ?? '')?.[1]?.trim();
-    if (found && (await exists(found))) return found; // `reg` spells names that aren't in plain English letters wrong
-  }
-  return path.join(os.homedir(), 'Documents');
+  const found = process.platform === 'win32' ? await registeredDocuments().catch(() => undefined) : undefined;
+  return found && (await exists(found)) ? found : path.join(os.homedir(), 'Documents');
 }
 
-/** Returns the folder new projects go in: the learnToCode.projectsFolder setting, or Documents\Learn to Code. */
+/**
+ * Reads from the registry where Documents is. Through a file, because in what `reg` prints, letters that Windows's old
+ * code page doesn't have are replaced by others, and the lessons would go into a second folder.
+ */
+async function registeredDocuments(): Promise<string | undefined> {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'learn-to-code-'));
+  try {
+    await run('reg', ['export', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Shell Folders', 'folders.reg'], { cwd: dir, notFound: '' });
+    const text = await readFile(path.join(dir, 'folders.reg'), 'utf16le');
+    return /^"Personal"="(.+)"\r?$/m.exec(text)?.[1].replace(/\\(.)/g, '$1');
+  } finally {
+    await rm(dir, { recursive: true, force: true }).catch(() => undefined);
+  }
+}
+
+/**
+ * Returns the folder new projects go in: the learnToCode.projectsFolder setting, or Documents\Learn to Code. "~" and
+ * folders that aren't full paths start at the home folder, not at the one VS Code happened to be started in.
+ */
 export async function projectsRoot(setting: string | undefined): Promise<string> {
-  return setting?.trim() ? path.resolve(setting.trim()) : path.join(await documentsFolder(), 'Learn to Code');
+  const chosen = setting?.trim().replace(/^~(?=[\\/]|$)/, '.');
+  return chosen ? path.resolve(os.homedir(), chosen) : path.join(await documentsFolder(), 'Learn to Code');
 }
 
 /**
@@ -75,9 +90,9 @@ export function safeFolderName(title: string): string {
     const space = base.slice(0, room + 1).lastIndexOf(' ');
     base = base.slice(0, space >= room / 2 ? space : room);
   }
-  let name = `${base.replace(/[. ]+$/, '')}${ending}`.replace(/^[. ]+|[. ]+$/g, '');
-  if (/^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i.test(name)) name = `${name} project`;
-  return name || 'My Project';
+  base = base.replace(/\p{Cs}/gu, ''); // half of an emoji, left by the cut: Windows can't have it in a name
+  const name = `${base.replace(/[. ]+$/, '')}${ending}`.replace(/^[. ]+|[. ]+$/g, '');
+  return name.replace(/^(con|prn|aux|nul|com\d|lpt\d)(?=\.|$)/i, '$1 project') || 'My Project';
 }
 
 /** Picks distinct, safe subfolder names for mini lessons ("Calculator", "Calculator 2"…). */
@@ -185,17 +200,21 @@ export async function saveLessonFile(folder: string, lesson: Lesson): Promise<vo
 
 /**
  * Saves progress.json, keeping the save before it as a backup, and writes the current project's
- * code as it stands at the learner's step.
+ * code as it stands at the learner's step: all of it once the project is finished, also after going back to a step.
  */
 export async function saveProgress(folder: string, lesson: Lesson, progress: Progress): Promise<void> {
   const file = path.join(folder, DATA_DIR, PROGRESS_FILE);
   await checkNoLinks(folder, file);
-  const before = await readJson(file);
-  if (before !== undefined) await writeJson(path.join(folder, DATA_DIR, PROGRESS_BACKUP), before).catch(() => undefined); // a damaged save never replaces the backup
+  const before = progressIn(await readJson(file).catch(() => undefined), lesson);
+  if (before) await writeJson(path.join(folder, DATA_DIR, PROGRESS_BACKUP), before).catch(() => undefined); // a damaged save never replaces the backup
+  // If the folder was renamed, moved or deleted while the lesson is open, saving makes it again, whole, so that it opens.
+  const again = !(await hasLesson(folder));
+  if (again) await saveLessonFile(folder, lesson);
   await writeJson(file, progress);
-  const project = lesson.projects.find((p) => p.id === progress.currentProject);
-  const at = project && progress.projects[project.id];
-  if (project && at) await writeCode(folder, project, at.index);
+  for (const project of lesson.projects) {
+    const at = progress.projects[project.id];
+    if (at && (again || project.id === progress.currentProject)) await writeCode(folder, project, at.completedAt ? project.steps.length : at.index);
+  }
 }
 
 /**
@@ -226,8 +245,11 @@ export async function writeCode(folder: string, project: Project, upto: number):
     const lines = files.get(file);
     if (lines) {
       await mkdir(path.dirname(target), { recursive: true });
-      await writeFile(target, `${lines.join('\n')}\n`);
-    } else await rm(target, { force: true });
+      const text = `${lines.join('\n')}\n`;
+      // Without this mark, Windows PowerShell reads a script in an old code page, and accents come out wrong.
+      const mark = /\.psm?1$/i.test(file) && /[^\x00-\x7f]/.test(text) ? '\uFEFF' : '';
+      await patiently(() => writeFile(target, mark + text));
+    } else await patiently(() => rm(target, { force: true }));
   }
 }
 
@@ -247,33 +269,51 @@ export async function openLessonPath(target: string): Promise<Opened> {
   } else if (path.basename(path.dirname(target)).toLowerCase() === DATA_DIR) {
     folder = path.dirname(path.dirname(target));
   }
+  const unreadable = (e: Error) => new LessonFileError('unreadable', 'This lesson’s files couldn’t be read. Another program or OneDrive may be busy with them, so try again in a moment.', e.message);
   let text: string;
   try {
-    if ((await stat(file)).size > MAX_LESSON_BYTES) throw new Error('It’s much bigger than lessons are.');
-    text = await readFile(file, 'utf8');
+    if ((await stat(file)).size > MAX_BYTES) throw new Error('It’s much bigger than lessons are.');
+    text = (await readText(file)) ?? '';
   } catch (e) {
-    throw new LessonFileError('foreign', folder && file !== target ? 'This folder isn’t a Learn to Code project.' : 'This isn’t a Learn to Code lesson.', (e as Error).message);
+    const { code, message } = e as NodeJS.ErrnoException;
+    if (code && code !== 'ENOENT') throw unreadable(e as Error);
+    throw new LessonFileError('foreign', folder && file !== target ? 'This folder isn’t a Learn to Code project.' : 'This isn’t a Learn to Code lesson.', message);
   }
   const lesson = parseLessonText(text);
   if (!folder) return { lesson };
-  const progress = await readProgress(folder, lesson);
+  const progress = await readProgress(folder, lesson).catch((e: Error) => {
+    throw unreadable(e);
+  });
   if (progress) return { lesson, folder, progress };
   return { lesson, folder, note: 'Your saved progress couldn’t be read, so the lesson starts from the beginning.' };
 }
 
+/** Returns what a progress file holds, unless it's broken or belongs to another lesson. */
+function progressIn(json: unknown, lesson: Lesson): Progress | undefined {
+  return ProgressSchema.validate(json) && json.lessonId === lesson.id ? ProgressSchema.parse(json) : undefined;
+}
+
 /**
  * Reads a folder's progress.json, or its backup when that's missing or broken, returning
- * undefined if neither can be used or they belong to another lesson.
+ * undefined if neither can be used or they belong to another lesson. Throws if a file can't be read: another program may
+ * hold it, and an older save in its place would lose steps.
  */
 export async function readProgress(folder: string, lesson: Lesson): Promise<Progress | undefined> {
   for (const name of [PROGRESS_FILE, PROGRESS_BACKUP]) {
-    const parsed = ProgressSchema.safeParse(await readJson(path.join(folder, DATA_DIR, name)));
-    if (!parsed.success || parsed.data.lessonId !== lesson.id) continue;
-    const progress = parsed.data;
+    const file = path.join(folder, DATA_DIR, name);
+    const size = await stat(file).then((s) => s.size, () => 0);
+    const progress = size > MAX_BYTES ? undefined : progressIn(await readJson(file), lesson);
+    if (!progress) continue;
     if (!lesson.projects.some((p) => p.id === progress.currentProject)) progress.currentProject = lesson.projects[0].id;
-    for (const project of lesson.projects) {
-      const p = progress.projects[project.id];
-      if (p) p.index = Math.min(p.index, project.steps.length);
+    for (const { id, steps } of lesson.projects) {
+      const p = progress.projects[id];
+      if (!p) continue;
+      // A file changed by hand can say what can't be: past the end but not finished (and then it never would be), or
+      // steps skipped that the lesson doesn't have.
+      p.index = Math.min(p.index, p.completedAt ? steps.length : steps.length - 1);
+      p.reached = Math.min(Math.max(p.reached, p.index), steps.length);
+      const skipped = new Set(p.skipped);
+      p.skipped = steps.slice(0, p.reached).map((s) => s.id).filter((step) => skipped.has(step));
     }
     return progress;
   }
@@ -283,7 +323,7 @@ export async function readProgress(folder: string, lesson: Lesson): Promise<Prog
 /** Throws unless `folder` is safe to delete or empty: it's a lesson's own, and holds `.learn-to-code\lesson.json`. */
 export async function checkDeletable(folder: string, root: string): Promise<void> {
   await checkOwnFolder(folder, root);
-  if (!(await exists(path.join(folder, DATA_DIR, 'lesson.json')))) throw new Error('This folder isn’t a Learn to Code project, so nothing was deleted.');
+  if (!(await hasLesson(folder))) throw new Error('This folder isn’t a Learn to Code project, so nothing was deleted.');
 }
 
 /**
@@ -305,19 +345,24 @@ export async function checkOwnFolder(folder: string, root: string): Promise<void
   }
 }
 
-/** Moves everything inside a folder away through `trash` (the Recycle Bin), keeping the folder itself. */
+/**
+ * Moves everything inside a folder away through `trash` (the Recycle Bin), keeping the folder itself. The lesson goes
+ * last: when Windows refuses one of the other files, it's still on Home, and the learner can try again.
+ */
 export async function emptyFolder(folder: string, trash: (target: string) => Promise<void>): Promise<void> {
-  for (const name of await readdir(folder)) await trash(path.join(folder, name));
+  const isLesson = (name: string) => Number(name.toLowerCase() === DATA_DIR);
+  for (const name of (await readdir(folder)).sort((a, b) => isLesson(a) - isLesson(b))) await trash(path.join(folder, name));
 }
 
-export type IndexEntry = LessonCard & { lessonId: string; sourceKey: string; hidden?: boolean };
+// saved: when the files that the entry was read from were saved
+export type IndexEntry = LessonCard & { lessonId: string; sourceKey: string; hidden?: boolean; saved?: string };
 
 /** Summarizes a folder's lesson and progress as an index entry for Home. */
 export function indexEntry(folder: string, lesson: Lesson, progress: Progress | undefined): IndexEntry {
   const done = progress ? lesson.projects.filter((p) => progress.projects[p.id]?.completedAt) : [];
   const { step, steps } = progress ? overallStep(lesson, progress) : { step: 0, steps: lesson.projects.reduce((n, p) => n + p.steps.length, 0) };
   const complete = !!progress && lessonComplete(lesson, progress);
-  const times = progress ? Object.values(progress.projects) : [];
+  const times = progress ? lesson.projects.flatMap((p) => progress.projects[p.id] ?? []) : [];
   const latest = (pick: (t: (typeof times)[number]) => string | undefined) => times.map(pick).filter(Boolean).sort().pop();
   return {
     path: folder,
@@ -334,6 +379,7 @@ export function indexEntry(folder: string, lesson: Lesson, progress: Progress | 
     projectsTotal: lesson.projects.length,
     skipping: !!progress?.skipping,
     ...(lesson.originalTitle ? { originalTitle: lesson.originalTitle } : {}),
+    languages: lessonLanguages(lesson),
     lastOpenedAt: latest((t) => t.lastOpenedAt) ?? new Date(0).toISOString(),
     completedAt: complete ? latest((t) => t.completedAt) : undefined,
     hasHtml: lesson.projects.some((p) => !!mainHtmlFile(p.files)),
@@ -345,76 +391,104 @@ export class ProjectIndex {
   /** Creates an index stored in `file`. */
   constructor(private readonly file: string) {}
 
-  /** Returns every known folder that still exists, adding lesson folders found one level under `root`, newest first. */
+  /**
+   * Returns every known folder that still exists, adding lesson folders found one level under `root`, newest first.
+   * Folders on a drive that isn't there now (a USB stick, a network folder) stay in the index, but aren't returned.
+   */
   async list(root: string): Promise<IndexEntry[]> {
-    const entries = await this.read();
-    const known = new Set(entries.map((e) => key(e.path)));
-    const kept: IndexEntry[] = [];
+    const entries = entriesIn(await readJson(this.file).catch(() => undefined));
+    const drive = (entry: IndexEntry) => path.parse(path.resolve(entry.path)).root;
+    const away = new Set<string>(); // drives that aren't there
+    const gone = new Set<string>(); // folders that aren't there, by key
+    const newer = new Map<string, IndexEntry>(); // by the text of the entry that they replace
     for (const entry of entries) {
-      if (!(await exists(path.join(entry.path, DATA_DIR, 'lesson.json')))) continue;
-      // Entries saved before version 6 don't say whether skipping is on, so their progress is read once.
-      kept.push(entry.skipping === undefined ? { ...entry, skipping: await readSkipping(entry.path) } : entry);
+      if (away.has(drive(entry))) continue;
+      const saved = await savedAt(entry.path);
+      if (!saved) {
+        if (await exists(drive(entry))) gone.add(key(entry.path));
+        else away.add(drive(entry));
+      } else if (saved !== entry.saved) {
+        // Saved since, maybe by another window or on another PC that shares the folder through OneDrive. Entries from before
+        // version 9 don't have everything a card shows, so a lesson that can't be read gets the rest here.
+        const read = await readEntry(entry.path);
+        const lastOpenedAt = [entry.lastOpenedAt, read?.lastOpenedAt ?? ''].sort()[1];
+        newer.set(JSON.stringify(entry), read ? { ...read, hidden: entry.hidden, lastOpenedAt } : { ...entry, skipping: !!entry.skipping, languages: entry.languages ?? [] });
+      }
     }
+    const known = new Set(entries.map((e) => key(e.path)));
+    const found: IndexEntry[] = [];
     for (const dir of await readdir(root, { withFileTypes: true }).catch(() => [])) {
       const folder = path.join(root, dir.name);
       if (!dir.isDirectory() || known.has(key(folder))) continue;
-      const opened = await openLessonPath(folder).catch(() => undefined);
-      if (opened) kept.push(indexEntry(folder, opened.lesson, opened.progress));
+      const entry = await readEntry(folder);
+      if (entry) found.push(entry);
     }
-    if (kept.length !== entries.length || kept.some((e, i) => e !== entries[i])) await this.write(kept);
-    return kept.sort((a, b) => b.lastOpenedAt.localeCompare(a.lastOpenedAt));
+    // Reading the folders takes a while, so what was found changes the list as it is by now: a lesson may have been saved,
+    // hidden or deleted meanwhile.
+    const update = async (now: IndexEntry[]) => {
+      const kept: IndexEntry[] = [];
+      for (const e of now) if (!gone.has(key(e.path)) || (await hasLesson(e.path))) kept.push(newer.get(JSON.stringify(e)) ?? e);
+      const listed = new Set(kept.map((e) => key(e.path)));
+      for (const e of found) if (!listed.has(key(e.path)) && (await hasLesson(e.path))) kept.push(e);
+      return kept;
+    };
+    const all = await this.change(update).catch(() => update(entries)); // Home opens even when the index can't be saved
+    return all.filter((e) => !away.has(drive(e))).sort((a, b) => b.lastOpenedAt.localeCompare(a.lastOpenedAt));
   }
 
   /** Adds or replaces the entry for a folder. */
   async upsert(entry: IndexEntry): Promise<void> {
-    const entries = (await this.read()).filter((e) => key(e.path) !== key(entry.path));
-    await this.write([...entries, entry]);
+    await this.change((now) => [...now.filter((e) => key(e.path) !== key(entry.path)), entry]);
   }
 
   /** Hides a folder from Home without touching the folder itself (so a later scan doesn't bring it back). */
   async hide(folder: string): Promise<void> {
-    const entries = await this.read();
-    const entry = entries.find((e) => key(e.path) === key(folder));
-    if (entry) entry.hidden = true;
-    await this.write(entries);
+    await this.change((now) => now.map((e) => (key(e.path) === key(folder) ? { ...e, hidden: true } : e)));
   }
 
   /** Drops a folder from the index (after it's deleted), so Home stops listing it. */
   async remove(folder: string): Promise<void> {
-    await this.write((await this.read()).filter((e) => key(e.path) !== key(folder)));
+    await this.change((now) => now.filter((e) => key(e.path) !== key(folder)));
   }
 
   /** Returns the entry for a folder, if it's in the index. */
   async find(folder: string): Promise<IndexEntry | undefined> {
-    return (await this.read()).find((e) => key(e.path) === key(folder));
+    return entriesIn(await readJson(this.file)).find((e) => key(e.path) === key(folder));
   }
 
-  /** Reads projects.json, or an empty list. */
-  private async read(): Promise<IndexEntry[]> {
-    try {
-      const data = JSON.parse(await readFile(this.file, 'utf8'));
-      return Array.isArray(data) ? (data as IndexEntry[]).filter((e) => typeof e?.path === 'string') : [];
-    } catch {
-      return [];
-    }
-  }
-
-  /** Writes projects.json. */
-  private async write(entries: IndexEntry[]): Promise<void> {
-    await writeJson(this.file, entries);
+  /** Changes the list that's in projects.json at that moment, so that changes made at the same time all count, and returns the new one. */
+  private change(work: (now: IndexEntry[]) => IndexEntry[] | Promise<IndexEntry[]>): Promise<IndexEntry[]> {
+    return updateJson(this.file, (data) => work(entriesIn(data)));
   }
 }
 
-/** Returns true if a folder's saved progress was started with Enable skipping. */
-async function readSkipping(folder: string): Promise<boolean> {
-  const parsed = ProgressSchema.safeParse(await readJson(path.join(folder, DATA_DIR, PROGRESS_FILE)));
-  return parsed.success && parsed.data.skipping;
+/** Returns the entries in projects.json, without broken ones, which would keep Home from opening; a scan finds their folders again. */
+function entriesIn(data: unknown): IndexEntry[] {
+  return Array.isArray(data) ? data.filter((e) => [e?.path, e?.title, e?.lastOpenedAt].every((v) => typeof v === 'string')) : [];
+}
+
+/** Reads the index entry of a lesson folder, or undefined if there's no lesson in it that can be opened. */
+async function readEntry(folder: string): Promise<IndexEntry | undefined> {
+  const saved = await savedAt(folder); // before reading, so that a save in between is noticed the next time
+  const opened = saved ? await openLessonPath(folder).catch(() => undefined) : undefined;
+  return opened && { ...indexEntry(folder, opened.lesson, opened.progress), saved };
+}
+
+/** Says when a folder's lesson.json and progress.json were saved, or returns undefined if it doesn't hold a lesson. */
+async function savedAt(folder: string): Promise<string | undefined> {
+  const [lesson, progress] = await Promise.all(['lesson.json', PROGRESS_FILE].map((name) => stat(path.join(folder, DATA_DIR, name)).then((s) => s.mtimeMs, () => 0)));
+  return lesson ? `${lesson} ${progress}` : undefined;
 }
 
 /** Compares folder paths the way Windows does: case-insensitively. */
 function key(folder: string): string {
   const resolved = path.resolve(folder);
   return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+/** Returns true if a folder holds a lesson. */
+function hasLesson(folder: string): Promise<boolean> {
+  return exists(path.join(folder, DATA_DIR, 'lesson.json'));
 }
 
 /** Returns true if a path exists. */

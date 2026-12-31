@@ -1,55 +1,215 @@
-/* A fixed Dark+ palette (the browser preview's colors), used instead of the user's VS Code theme. It is set on body, so
-   it overrides the theme variables VS Code puts on <html>; `initial` hides a theme value so the fallback below is used. */
-body {
-  --vscode-font-family: "Segoe UI", system-ui, sans-serif; --vscode-font-size: 13px; --vscode-foreground: #cccccc;
-  --vscode-descriptionForeground: #9d9d9d; --vscode-editor-background: #1e1e1e; --vscode-editor-foreground: #d4d4d4;
-  --vscode-sideBar-background: #252526; --vscode-panel-border: #3c3c3c; --vscode-button-background: #0e639c;
-  --vscode-button-foreground: #ffffff; --vscode-button-hoverBackground: #1177bb; --vscode-button-secondaryBackground: #3a3d41;
-  --vscode-button-secondaryForeground: #ffffff; --vscode-button-secondaryHoverBackground: #45494e; --vscode-textLink-foreground: #3794ff;
-  --vscode-focusBorder: #007fd4; --vscode-testing-iconPassed: #73c991; --vscode-editorWarning-foreground: #cca700;
-  --vscode-editorError-foreground: #f14c4c; --vscode-errorForeground: #f48771; --vscode-editor-font-family: Consolas, "Courier New", monospace;
-  --vscode-editor-font-size: 14px; --vscode-editorLineNumber-foreground: #858585; --vscode-editorLineNumber-activeForeground: #c6c6c6;
-  --vscode-editorCursor-foreground: #aeafad; --vscode-editor-selectionBackground: #264f78; --vscode-editor-lineHighlightBackground: #2a2d2e;
-  --vscode-textCodeBlock-background: #0a0a0a66; --vscode-progressBar-background: #0e70c0;
-  --vscode-editor-findRangeHighlightBackground: #3a3d4166; --vscode-inputValidation-errorBackground: #5a1d1d;
-  --vscode-charts-purple: #b180d7;
-
-  --vscode-editorWidget-background: initial; --vscode-editorWidget-border: initial; --vscode-widget-border: initial;
-  --vscode-charts-green: initial; --vscode-charts-yellow: initial; --vscode-charts-red: initial; --vscode-button-border: initial;
-  --vscode-input-foreground: initial; --vscode-input-background: initial; --vscode-input-border: initial;
-  --vscode-statusBarItem-errorForeground: initial; --vscode-statusBarItem-errorBackground: initial;
-  --vscode-list-hoverBackground: initial; --vscode-menu-foreground: initial; --vscode-menu-selectionForeground: initial;
-  --vscode-menu-selectionBackground: initial; --vscode-menu-background: initial; --vscode-menu-border: initial;
-  --vscode-editorHoverWidget-foreground: initial; --vscode-editorHoverWidget-background: initial;
-  --vscode-editorHoverWidget-border: initial; --vscode-editorBracketMatch-background: initial;
-  --vscode-editorBracketMatch-border: initial;
+/*
+ * Themes. The screens take their colors from the tokens further down (--fg, --card…), which come from VS Code's own color
+ * variables, so "Same as VS Code" fits any theme. Dark (the one to start with), Light and High contrast put colors of
+ * their own in those variables. `data-theme` on <html> says which one is on, and !important is needed because VS Code
+ * writes its variables on <html> itself. `initial` hides a VS Code color, so that the fallback where it's used counts.
+ */
+:root:not([data-theme='vscode']) {
+  --vscode-button-border: initial !important;
+  --vscode-widget-border: initial !important;
+  --vscode-editorWidget-background: initial !important;
+  --vscode-editorWidget-border: initial !important;
+  --vscode-input-foreground: initial !important;
+  --vscode-input-background: initial !important;
+  --vscode-input-border: initial !important;
+  --vscode-input-placeholderForeground: initial !important;
+  --vscode-list-hoverBackground: initial !important;
+  --vscode-menu-foreground: initial !important;
+  --vscode-menu-background: initial !important;
+  --vscode-menu-border: initial !important;
+  --vscode-menu-selectionForeground: #ffffff !important;
+  --vscode-menu-selectionBackground: var(--vscode-button-background) !important;
+  --vscode-menu-selectionBorder: initial !important;
+  --vscode-editorHoverWidget-foreground: initial !important;
+  --vscode-editorHoverWidget-background: initial !important;
+  --vscode-editorHoverWidget-border: initial !important;
+  --vscode-editorBracketMatch-background: initial !important;
+  --vscode-editorBracketMatch-border: initial !important;
 }
-body {
+:root[data-theme='dark'] {
+  --vscode-foreground: #cccccc !important;
+  --vscode-descriptionForeground: #9d9d9d !important;
+  --vscode-errorForeground: #f48771 !important;
+  --vscode-focusBorder: #007fd4 !important;
+  --vscode-textLink-foreground: #3794ff !important;
+  --vscode-textCodeBlock-background: #0a0a0a66 !important;
+  --vscode-textPreformat-foreground: #d0d0d0 !important;
+  --vscode-textPreformat-background: #3c3c3c !important;
+  --vscode-sideBar-background: #252526 !important;
+  --vscode-panel-border: #3c3c3c !important;
+  --vscode-button-foreground: #ffffff !important;
+  --vscode-button-background: #0e639c !important;
+  --vscode-button-hoverBackground: #1177bb !important;
+  --vscode-button-secondaryForeground: #ffffff !important;
+  --vscode-button-secondaryBackground: #3a3d41 !important;
+  --vscode-button-secondaryHoverBackground: #45494e !important;
+  --vscode-progressBar-background: #0e70c0 !important;
+  --vscode-scrollbarSlider-background: #79797966 !important;
+  --vscode-scrollbarSlider-hoverBackground: #646464b3 !important;
+  --vscode-scrollbarSlider-activeBackground: #bfbfbf66 !important;
+  --vscode-testing-iconPassed: #73c991 !important;
+  --vscode-charts-purple: #b180d7 !important;
+  --vscode-editor-background: #1e1e1e !important;
+  --vscode-editor-foreground: #d4d4d4 !important;
+  --vscode-editorWarning-foreground: #cca700 !important;
+  --vscode-editorError-foreground: #f36464 !important;
+  --vscode-editorLineNumber-foreground: #858585 !important;
+  --vscode-editorLineNumber-activeForeground: #c6c6c6 !important;
+  --vscode-editorCursor-foreground: #aeafad !important;
+  --vscode-editor-selectionBackground: #264f78 !important;
+  --vscode-editor-lineHighlightBackground: #2a2d2e !important;
+  --vscode-editor-findRangeHighlightBackground: #3a3d4166 !important;
+}
+:root[data-theme='light'] {
+  --vscode-foreground: #3b3b3b !important;
+  --vscode-descriptionForeground: #616161 !important;
+  --vscode-errorForeground: #a1260d !important;
+  --vscode-focusBorder: #005fb8 !important;
+  --vscode-textLink-foreground: #005fb8 !important;
+  --vscode-textCodeBlock-background: #0000000d !important;
+  --vscode-textPreformat-foreground: #3b3b3b !important;
+  --vscode-textPreformat-background: #0000001f !important;
+  --vscode-sideBar-background: #f8f8f8 !important;
+  --vscode-panel-border: #d4d4d4 !important;
+  --vscode-button-foreground: #ffffff !important;
+  --vscode-button-background: #005fb8 !important;
+  --vscode-button-hoverBackground: #0258a8 !important;
+  --vscode-button-secondaryForeground: #3b3b3b !important;
+  --vscode-button-secondaryBackground: #e5e5e5 !important;
+  --vscode-button-secondaryHoverBackground: #d6d6d6 !important;
+  --vscode-progressBar-background: #005fb8 !important;
+  --vscode-scrollbarSlider-background: #64646466 !important;
+  --vscode-scrollbarSlider-hoverBackground: #646464b3 !important;
+  --vscode-scrollbarSlider-activeBackground: #00000099 !important;
+  --vscode-testing-iconPassed: #1a7f37 !important;
+  --vscode-charts-purple: #7a3eb1 !important;
+  --vscode-input-placeholderForeground: #767676 !important;
+  --vscode-editor-background: #ffffff !important;
+  --vscode-editor-foreground: #3b3b3b !important;
+  --vscode-editorWarning-foreground: #8a5a00 !important;
+  --vscode-editorError-foreground: #cd2b31 !important;
+  --vscode-editorLineNumber-foreground: #6e7681 !important;
+  --vscode-editorLineNumber-activeForeground: #171184 !important;
+  --vscode-editorCursor-foreground: #000000 !important;
+  --vscode-editor-selectionBackground: #add6ff !important;
+  --vscode-editor-lineHighlightBackground: #0000000a !important;
+  --vscode-editor-findRangeHighlightBackground: #0078d41a !important;
+}
+:root[data-theme='contrast'] {
+  --vscode-foreground: #ffffff !important;
+  --vscode-descriptionForeground: #d7d7d7 !important;
+  --vscode-errorForeground: #f48771 !important;
+  --vscode-focusBorder: #f38518 !important;
+  --vscode-textLink-foreground: #21a6ff !important;
+  --vscode-textCodeBlock-background: #000000 !important;
+  --vscode-textPreformat-foreground: #ffffff !important;
+  --vscode-textPreformat-background: #000000 !important;
+  --vscode-sideBar-background: #000000 !important;
+  --vscode-panel-border: #6fc3df !important;
+  --vscode-button-border: #6fc3df !important;
+  --vscode-button-foreground: #ffffff !important;
+  --vscode-button-background: #094771 !important;
+  --vscode-button-hoverBackground: #0e639c !important;
+  --vscode-button-secondaryForeground: #ffffff !important;
+  --vscode-button-secondaryBackground: #000000 !important;
+  --vscode-button-secondaryHoverBackground: #333333 !important;
+  --vscode-progressBar-background: #6fc3df !important;
+  --vscode-scrollbarSlider-background: #6fc3df99 !important;
+  --vscode-scrollbarSlider-hoverBackground: #6fc3dfcc !important;
+  --vscode-scrollbarSlider-activeBackground: #6fc3df !important;
+  --vscode-testing-iconPassed: #89d185 !important;
+  --vscode-charts-purple: #d8a6ff !important;
+  --vscode-input-placeholderForeground: #a5a5a5 !important;
+  --vscode-editor-background: #000000 !important;
+  --vscode-editor-foreground: #ffffff !important;
+  --vscode-editorWarning-foreground: #ffd370 !important;
+  --vscode-editorError-foreground: #ff7b72 !important;
+  --vscode-editorLineNumber-foreground: #ffffff !important;
+  --vscode-editorLineNumber-activeForeground: #f38518 !important;
+  --vscode-editorCursor-foreground: #ffffff !important;
+  --vscode-editor-selectionBackground: #264f78 !important;
+  --vscode-editor-lineHighlightBackground: #1a1a1a !important;
+  --vscode-editor-findRangeHighlightBackground: #6fc3df33 !important;
+}
+
+:root {
   --fg: var(--vscode-foreground);
   --muted: var(--vscode-descriptionForeground);
   --bg: var(--vscode-editor-background);
-  --card: var(--vscode-sideBar-background, var(--vscode-editorWidget-background));
+  --card: var(--vscode-editorWidget-background, var(--vscode-sideBar-background));
   --border: var(--vscode-panel-border, var(--vscode-widget-border, rgba(128, 128, 128, 0.35)));
   --accent: var(--vscode-button-background);
+  --bar: var(--vscode-progressBar-background, var(--accent));
+  --track: color-mix(in srgb, var(--fg) 18%, transparent); /* behind the bar */
+  --outline: transparent; /* around code and progress bars, where only lines set things apart */
+  --tick: var(--accent); /* tick boxes and radio buttons */
   --link: var(--vscode-textLink-foreground);
   --focus: var(--vscode-focusBorder);
-  --green: var(--vscode-testing-iconPassed, var(--vscode-charts-green));
-  --yellow: var(--vscode-editorWarning-foreground, var(--vscode-charts-yellow));
-  --red: var(--vscode-editorError-foreground, var(--vscode-charts-red));
+  --green: var(--vscode-testing-iconPassed);
+  --yellow: var(--vscode-editorWarning-foreground);
+  --red: var(--vscode-editorError-foreground);
+  --error: var(--vscode-errorForeground, var(--red));
   --purple: var(--vscode-charts-purple);
-  --mono: var(--vscode-editor-font-family, monospace);
+  --hint: var(--vscode-input-placeholderForeground, var(--muted)); /* in an empty box */
+  --mono: var(--vscode-editor-font-family, Consolas, 'Courier New', monospace);
   --mono-size: var(--vscode-editor-font-size, 14px);
+  --selection: var(--vscode-editor-selectionBackground);
+  --done: 0.5; /* how strongly the lines that aren't being typed show */
+  --pale: 1; /* how bright pale logos are */
+  --paler: 1;
 
-  /* Dark+ syntax colors for CodeMirror's tok-* classes. */
+  /* VS Code doesn't tell its syntax colors, so these are the ones of its own Dark+ and Light+ themes, some a bit stronger. */
+  color-scheme: dark; /* for tick boxes, lists and scroll bars */
   --tok-keyword: #569cd6;
   --tok-control: #c586c0;
   --tok-string: #ce9178;
   --tok-number: #b5cea8;
-  --tok-comment: #6a9955;
+  --tok-comment: #74a65e;
   --tok-tag: #569cd6;
   --tok-attr: #9cdcfe;
   --tok-variable: #9cdcfe;
   --tok-type: #4ec9b0;
+}
+:root[data-theme='light'],
+:root[data-theme='vscode']:has(> body:is(.vscode-light, .vscode-high-contrast-light)) {
+  color-scheme: light;
+  --done: 0.6;
+  --pale: 0.8;
+  --paler: 0.6;
+  --tok-keyword: #0000ff;
+  --tok-control: #a000c8;
+  --tok-string: #a31515;
+  --tok-number: #08704b;
+  --tok-comment: #007100;
+  --tok-tag: #800000;
+  --tok-attr: #c50000;
+  --tok-variable: #001080;
+  --tok-type: #1a6276;
+}
+/* In VS Code's themes these are made for icons, lines and hints. With some white (or black, in light themes) they can be read as text. */
+:root[data-theme='vscode'] {
+  --ink: #fff;
+  --muted: color-mix(in srgb, var(--vscode-descriptionForeground) 92%, var(--ink));
+  --hint: color-mix(in srgb, var(--vscode-input-placeholderForeground) 40%, var(--vscode-input-foreground));
+  --green: color-mix(in srgb, var(--vscode-charts-green) 80%, var(--ink));
+  --yellow: color-mix(in srgb, var(--vscode-editorWarning-foreground) 70%, var(--ink));
+  --red: color-mix(in srgb, var(--vscode-editorError-foreground) 80%, var(--ink));
+  --error: var(--red);
+  --purple: color-mix(in srgb, var(--vscode-charts-purple) 80%, var(--ink));
+}
+:root[data-theme='vscode']:has(> body:is(.vscode-light, .vscode-high-contrast-light)) {
+  --ink: #000;
+}
+/* Many themes have a see-through focus color. Mixed with the link color, it can always be seen. */
+:root[data-theme='vscode']:not(:has(> body.vscode-high-contrast)) {
+  --focus: color-mix(in srgb, var(--vscode-focusBorder), var(--link));
+}
+:root[data-theme='contrast'],
+:root[data-theme='vscode']:has(> body.vscode-high-contrast) {
+  --done: 0.75;
+  --outline: var(--border);
+  --tick: var(--border);
+  --selection: color-mix(in srgb, var(--vscode-focusBorder) 45%, transparent); /* the text on it keeps its own color */
 }
 
 body {
@@ -57,7 +217,7 @@ body {
   padding: 0;
   color: var(--fg);
   background: var(--bg);
-  font-family: var(--vscode-font-family, system-ui, sans-serif);
+  font-family: var(--vscode-font-family, 'Segoe UI', system-ui, sans-serif);
   font-size: var(--vscode-font-size, 13px);
   line-height: 1.5;
 }
@@ -92,6 +252,19 @@ h2 {
 ul {
   padding-left: 20px;
   margin: 6px 0;
+}
+a {
+  color: var(--link);
+}
+code {
+  padding: 1px 4px;
+  font-family: var(--mono);
+  color: var(--vscode-textPreformat-foreground);
+  background: var(--vscode-textPreformat-background);
+  border-radius: 4px;
+  box-shadow: inset 0 0 0 1px var(--outline);
+  -webkit-box-decoration-break: clone; /* a long command gets round ends on each line */
+  box-decoration-break: clone;
 }
 .muted {
   color: var(--muted);
@@ -164,11 +337,12 @@ button:focus-visible {
   height: 6px;
   border-radius: 3px;
   overflow: hidden;
-  background: var(--border);
+  background: var(--track);
+  box-shadow: 0 0 0 1px var(--outline);
 }
 .progress-fill {
   height: 100%;
-  background: var(--vscode-progressBar-background, var(--accent));
+  background: var(--bar);
   transition: width 0.4s ease;
 }
 
@@ -205,6 +379,7 @@ button:focus-visible {
   border: 2px solid var(--muted);
   border-top-color: var(--focus);
   border-radius: 50%;
+  vertical-align: -3px; /* next to text: level with its capital letters */
   animation: spin 0.8s linear infinite;
 }
 @keyframes spin {
@@ -222,7 +397,7 @@ button:focus-visible {
   margin: 0;
 }
 .error-text {
-  color: var(--vscode-errorForeground);
+  color: var(--error);
   font-size: 1.1em;
   margin: 16px 0;
 }
@@ -328,8 +503,10 @@ main.lesson {
   font-family: var(--mono);
   font-size: var(--mono-size);
   line-height: 1.6;
+  tab-size: 4; /* as in the editor: Go's code has tabs */
   background: var(--vscode-textCodeBlock-background, var(--bg));
   border-radius: 4px;
+  box-shadow: inset 0 0 0 1px var(--outline);
   user-select: none;
   -webkit-user-select: none;
   cursor: default;
@@ -339,7 +516,10 @@ main.lesson {
   margin: 6px 0;
 }
 .watch {
-  margin-top: 2px;
+  margin: 2px 0 0;
+}
+.watch:empty {
+  display: none; /* a sample has no video */
 }
 .editor-label {
   display: flex;
@@ -367,17 +547,28 @@ main.lesson {
   align-items: center;
   gap: 10px;
 }
+/* In a low window the lesson is longer than the screen, and its own padding isn't at its end: then this is. */
+.lesson > .check-row {
+  padding-bottom: 16px;
+  margin-bottom: -16px;
+}
+.check-row .hint {
+  margin: 0;
+}
 .check-row .feedback {
   flex: 1 1 260px;
   margin: 0;
   min-height: 1.5em;
+}
+.check-row .feedback:empty {
+  flex-basis: 0; /* no line of its own while there's nothing to say */
 }
 .feedback.pass {
   color: var(--green);
   font-weight: 600;
 }
 .feedback.fail {
-  color: var(--vscode-errorForeground);
+  color: var(--error);
 }
 .feedback.info {
   color: var(--yellow);
@@ -385,7 +576,7 @@ main.lesson {
 
 /* Editor zone and mistakes (CodeMirror line and mark classes) */
 .cm-line.cm-locked {
-  opacity: 0.5;
+  opacity: var(--done);
 }
 .cm-line.cm-zone {
   background: var(--vscode-editor-findRangeHighlightBackground, rgba(0, 122, 204, 0.12));
@@ -401,7 +592,7 @@ main.lesson {
 .cm-wrong {
   text-decoration: wavy underline var(--red);
   text-decoration-skip-ink: none;
-  background: var(--vscode-inputValidation-errorBackground, rgba(241, 76, 76, 0.25));
+  background: color-mix(in srgb, var(--red) 25%, transparent);
 }
 .cm-missing {
   display: inline-block;
@@ -430,6 +621,10 @@ main.lesson {
   display: inline-block;
   text-align: left;
 }
+.checklist li {
+  padding-left: 1em; /* a second line starts under the first one's words */
+  text-indent: -1em;
+}
 .checklist li span {
   color: var(--green);
 }
@@ -440,20 +635,27 @@ main.lesson {
 .tok-number, .tok-bool, .tok-atom, .tok-literal { color: var(--tok-number); }
 .tok-comment { color: var(--tok-comment); font-style: italic; }
 .tok-typeName { color: var(--tok-tag); }
-.tok-propertyName, .tok-attributeName { color: var(--tok-attr); }
-.tok-variableName, .tok-variableName2 { color: var(--tok-variable); }
+.tok-attributeName { color: var(--tok-attr); }
+.tok-variableName, .tok-variableName2, .tok-propertyName { color: var(--tok-variable); }
 .tok-className, .tok-namespace { color: var(--tok-type); }
+.tok-macroName, .tok-labelName { color: var(--tok-control); }
+.tok-heading { color: var(--tok-keyword); font-weight: 600; }
+.tok-strong { font-weight: 600; }
+.tok-emphasis { font-style: italic; }
+.tok-link, .tok-url { color: var(--tok-string); text-decoration: underline; }
 .tok-meta { color: var(--muted); }
 .tok-invalid { color: var(--red); }
 
+/* Less motion: when Windows asks for it, or VS Code's Reduce Motion setting (its class on the body). */
 @media (prefers-reduced-motion: reduce) {
-  .spinner,
-  .cm-missing {
-    animation: none;
+  * {
+    animation: none !important;
+    transition: none !important;
   }
-  .progress-fill {
-    transition: none;
-  }
+}
+.vscode-reduce-motion * {
+  animation: none !important;
+  transition: none !important;
 }
 
 /* ---- Version 2 ---- */
@@ -478,6 +680,21 @@ select {
   border-radius: 3px;
   padding: 5px 8px;
 }
+option {
+  color: var(--fg);
+  background: var(--bg);
+}
+::placeholder {
+  color: var(--hint);
+}
+input[type='checkbox'],
+input[type='radio'] {
+  width: 14px;
+  height: 14px;
+  margin: 0 4px 0 0; /* with the space after it, the text starts where the line below it does */
+  accent-color: var(--tick);
+  vertical-align: -2px;
+}
 input:focus-visible,
 textarea:focus-visible,
 select:focus-visible {
@@ -492,6 +709,20 @@ select:focus:not(:focus-visible) {
 }
 
 /* Home */
+.home-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 16px;
+}
+.home-top h1 {
+  margin: 0;
+}
+.theme select {
+  margin-left: 4px;
+  padding: 3px 6px;
+}
 .url-row {
   display: flex;
   gap: 8px;
@@ -516,7 +747,7 @@ select:focus:not(:focus-visible) {
 }
 /* Something building needs is missing: the box can't be typed in. */
 .url-check.locked {
-  color: var(--vscode-errorForeground, var(--red));
+  color: var(--error);
 }
 .url-row .url:disabled {
   opacity: 0.6;
@@ -542,6 +773,7 @@ select:focus:not(:focus-visible) {
   margin: 10px 0 6px;
 }
 .options legend {
+  padding: 0;
   margin-bottom: 4px;
 }
 .radio {
@@ -550,12 +782,13 @@ select:focus:not(:focus-visible) {
   gap: 4px;
   margin-right: 14px;
 }
+.radio input[type='radio'],
+.radio input[type='checkbox'] {
+  margin-right: 2px;
+}
 /* Close together, so that the four model choices fit on one line at Home's full width. */
 .options .radio {
   margin-right: 10px;
-}
-.options .radio input {
-  margin-left: 0;
 }
 .other-model {
   display: block;
@@ -575,10 +808,10 @@ select:focus:not(:focus-visible) {
   margin: 6px 0;
 }
 .setup .ok {
-  color: var(--ok, var(--vscode-testing-iconPassed, #3a9d3a));
+  color: var(--green);
 }
 .setup .bad {
-  color: var(--vscode-errorForeground, #d13438);
+  color: var(--error);
 }
 .setup-fix {
   margin: 4px 0 10px 20px;
@@ -587,8 +820,7 @@ select:focus:not(:focus-visible) {
   margin: 4px 0;
 }
 .setup-command code {
-  font-family: var(--vscode-editor-font-family, monospace);
-  overflow-wrap: anywhere;
+  word-break: break-all; /* like a terminal: in a narrow panel, breaking at each - would leave holes */
   user-select: all;
 }
 .install-status,
@@ -596,7 +828,7 @@ select:focus:not(:focus-visible) {
   margin: 10px 0 0;
 }
 .install-error {
-  color: var(--vscode-errorForeground, var(--red));
+  color: var(--error);
 }
 .first-run {
   font-size: 1.05em;
@@ -621,7 +853,7 @@ select:focus:not(:focus-visible) {
   flex-direction: column;
   gap: 2px;
   min-width: 0;
-  flex: 1 1 260px;
+  flex: 1 1 230px; /* leaves room for a completed project's four buttons at Home's full width */
 }
 .card-actions {
   display: flex;
@@ -636,12 +868,11 @@ button.icon {
   position: relative;
 }
 button.danger {
-  color: var(--vscode-statusBarItem-errorForeground, #fff);
-  background: var(--vscode-statusBarItem-errorBackground, #c72e2e);
+  color: #fff;
+  background: #c72e2e;
 }
 button.danger:hover {
-  filter: brightness(1.1);
-  background: var(--vscode-statusBarItem-errorBackground, #c72e2e);
+  background: #b32626;
 }
 
 /* Continue Lesson and Completed Projects */
@@ -735,8 +966,9 @@ button.combo-toggle {
 .combo-list button.link:hover,
 .combo-list button.link:focus-visible {
   text-decoration: none;
-  color: var(--vscode-menu-selectionForeground, var(--fg));
-  background: var(--vscode-menu-selectionBackground, var(--accent));
+  color: var(--vscode-menu-selectionForeground, var(--vscode-menu-foreground));
+  background: var(--vscode-menu-selectionBackground, transparent);
+  box-shadow: inset 0 0 0 1px var(--vscode-menu-selectionBorder, transparent);
 }
 .combo-list button.selected {
   font-weight: 600;
@@ -828,6 +1060,31 @@ ul.projects {
   gap: 8px;
   margin-top: 16px;
 }
+.dialog-buttons .minor {
+  margin-left: auto;
+  font-size: 0.9em;
+}
+/* The warning before "Build without it": big and red, so that nobody clicks it away unread. */
+.dialog.alert {
+  max-width: 640px;
+  padding: 24px 28px;
+  border: 3px solid var(--red);
+  font-size: 1.12em;
+}
+.dialog.alert h2 {
+  font-size: 1.75em;
+  line-height: 1.25;
+  color: var(--red);
+}
+.dialog.alert .dialog-items li {
+  margin: 10px 0;
+}
+.dialog.alert .muted {
+  color: inherit;
+}
+.dialog-note {
+  font-weight: 600;
+}
 
 /* Building */
 .clock {
@@ -865,6 +1122,9 @@ ul.projects {
   padding: 8px 12px;
   border-left: 3px solid var(--yellow);
   background: var(--card);
+}
+.note.bad {
+  border-left-color: var(--red);
 }
 .note.request {
   margin: 14px 0;
@@ -917,7 +1177,8 @@ ul.projects {
   height: 14px;
   margin: 8px 0 6px;
   border-radius: 7px;
-  background: var(--border);
+  background: var(--track);
+  box-shadow: 0 0 0 1px var(--outline);
   cursor: pointer;
   touch-action: none;
 }
@@ -928,7 +1189,7 @@ ul.projects {
 .scrubber-fill {
   height: 100%;
   border-radius: 7px;
-  background: var(--vscode-progressBar-background, var(--accent));
+  background: var(--bar);
   transition: width 120ms ease-out;
 }
 .scrubber-knob {
@@ -939,7 +1200,7 @@ ul.projects {
   border-radius: 50%;
   transform: translate(-50%, -50%);
   background: var(--fg);
-  border: 2px solid var(--vscode-progressBar-background, var(--accent));
+  border: 2px solid var(--bar);
   transition: left 120ms ease-out, width 120ms ease-out, height 120ms ease-out;
 }
 /* While dragging, the knob and fill follow the pointer with no delay; on release they slide onto the step. */
@@ -956,8 +1217,11 @@ ul.projects {
 }
 .scrubber-tip {
   position: absolute;
-  bottom: 20px;
-  transform: translateX(-50%);
+  bottom: 20px; /* moved to the left by the same part of its width as its place on the bar, it never sticks out of it */
+  box-sizing: border-box;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
   padding: 3px 8px;
   white-space: nowrap;
   font-size: 0.85em;
@@ -1042,9 +1306,15 @@ button.choice.picked {
   border-color: var(--focus);
   box-shadow: inset 0 0 0 1px var(--focus);
 }
+button.choice:disabled {
+  opacity: 0.7; /* the other answers can still be read */
+}
 button.choice.crossed {
   opacity: 1;
   color: var(--muted);
+}
+.choice-label {
+  white-space: pre-wrap; /* an option can be code, or what a program prints */
 }
 button.choice.crossed .choice-label {
   text-decoration: line-through;
@@ -1110,24 +1380,58 @@ input.answer-input {
 .check-row .spinner {
   width: 10px;
   height: 10px;
-  vertical-align: -1px;
 }
 ul.topics {
   padding-left: 20px;
 }
+/* The space is to the right of each, so that tags on a second line start where the title does. */
+.card-title {
+  margin-right: 8px;
+}
 .kind-tag {
-  display: inline-block;
-  margin-left: 8px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  box-sizing: border-box;
+  height: 19px;
+  margin: 1px 5px 1px 0;
   padding: 0 7px;
   font-size: 0.8em;
   font-weight: 600;
+  line-height: 1;
   color: var(--link);
   border: 1px solid currentColor;
   border-radius: 999px;
-  vertical-align: 1px;
+  vertical-align: middle;
+  position: relative;
+  top: -1px; /* the middle of the title's capital letters */
 }
 .kind-tag.type-along {
   color: var(--purple);
+}
+/* A lesson's languages, with their logos */
+.kind-tag.language {
+  color: var(--fg);
+  border-color: var(--border);
+}
+.kind-tag .logo {
+  width: 13px;
+  height: 13px;
+  object-fit: contain;
+}
+.kind-tag .logo.lua {
+  background: #fff; /* its dark blue is hard to see on a dark card */
+  border-radius: 50%;
+}
+.kind-tag .logo.javascript {
+  background: linear-gradient(#323330 0 0) center / 60% 60% no-repeat; /* its letters are holes */
+}
+/* Yellow and light gray logos are darker on a light card. */
+.kind-tag .logo:is(.haskell, .json, .nim, .sql) {
+  filter: brightness(var(--pale));
+}
+.kind-tag .logo:is(.crystal, .toml) {
+  filter: brightness(var(--paler));
 }
 /* The intro's Questions settings */
 fieldset.question-options {

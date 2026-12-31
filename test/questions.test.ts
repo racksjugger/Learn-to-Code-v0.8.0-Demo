@@ -37,10 +37,15 @@ describe('turning Claude’s questions into lesson questions', () => {
 
   it('refuses broken multiple choice: answer out of range, repeated or empty options, too few', () => {
     expect(toQuestion(out({ options: options('row', 'column'), answer: 2 }))).toEqual({ problem: 'its answer isn’t one of its options' });
-    expect(toQuestion(out({ options: options('row', 'Row'), answer: 0 }))).toEqual({ problem: 'it repeats an option' });
+    expect(toQuestion(out({ options: options('row', ' row '), answer: 0 }))).toEqual({ problem: 'it repeats an option' });
     expect(toQuestion(out({ options: options('row', ' '), answer: 0 }))).toEqual({ problem: 'it has an empty option' });
     expect(toQuestion(out({ options: options('row'), answer: 0 }))).toEqual({ problem: 'it has 1 options' });
     expect(toQuestion(out({ prompt: '  ', options: options('a', 'b') }))).toEqual({ problem: 'it has no question' });
+  });
+
+  it('keeps options that differ only in their capital letters, which mean something in most languages', () => {
+    const made = toQuestion(out({ prompt: 'Which name makes a constant?', language: 'ruby', options: options('`$name`', '`name`', '`Name`'), answer: 2 }));
+    expect(made).toMatchObject({ question: { options: [{ text: '`$name`' }, { text: '`name`' }, { text: '`Name`' }], answer: 2 } });
   });
 
   it('keeps a short answer’s accepted answers without blanks or repeats, and refuses one without any', () => {
@@ -123,11 +128,18 @@ describe('checking the questions', () => {
     expect(quoteFound(lines, 'row')).toBe(false); // too short to count
   });
 
+  it('looks through a course of many hours only once, however many quotes there are', () => {
+    const course: TimedLine[] = Array.from({ length: 10_000 }, (_, i) => ({ t: i * 5, text: `and then we add item ${i} to the list of the things`, exact: true }));
+    for (let i = 0; i < 40; i++) expect(quoteFound(course, `we add item ${i * 250} to the list`)).toBe(true); // took a second for each one
+  });
+
   it('spots a short answer given away in its own question, as whole words', () => {
     expect(givesAway({ prompt: 'Type the default value, row, of flex-direction.', accepted: ['row'] })).toBe(true);
     expect(givesAway({ prompt: 'What does display: flex do to a box?', accepted: ['display: flex;'] })).toBe(true);
     expect(givesAway({ prompt: 'What is the default value of flex-direction?', accepted: ['row'] })).toBe(false);
     expect(givesAway({ prompt: 'Which arrow goes up?', accepted: ['row'] })).toBe(false); // "row" inside "arrow" doesn't count
+    expect(givesAway({ prompt: 'Что такое main?', accepted: ['функция main'] })).toBe(false); // a lesson request can ask for another alphabet
+    expect(givesAway({ prompt: 'Напишите слово «Функция».', accepted: ['функция'] })).toBe(true);
   });
 
   /** A draft question: its number, topic 1, Claude's version and the lesson's. */

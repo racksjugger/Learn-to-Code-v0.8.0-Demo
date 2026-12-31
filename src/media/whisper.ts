@@ -1,10 +1,10 @@
 // whisper.cpp adapter: local speech to text with real timings, on the GPU when there is one.
 import { existsSync, readdirSync } from 'node:fs';
-import { readFile, rm } from 'node:fs/promises';
+import { readFile, stat } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import type { Segment } from '../pipeline/transcript';
-import { run, UserError } from '../proc';
+import { errorLine, run, UserError } from '../proc';
 
 /** Where Whisper runs: a graphics card of its own ("gpu"), one built into the processor ("igpu", slower), or the processor. */
 export type Engine = 'gpu' | 'igpu' | 'cpu';
@@ -17,9 +17,9 @@ const MISSING = 'Whisper (whisper.cpp) wasn’t found, so the speech couldn’t 
 
 let gpuCheck: Promise<boolean> | undefined;
 
-/** Returns true if an NVIDIA GPU answers `nvidia-smi -L` (asked once per session: each build asks before it starts). */
+/** Returns true if an NVIDIA GPU answers `nvidia-smi -L` in time (asked once per session: each build asks before it starts). */
 function hasNvidiaGpu(): Promise<boolean> {
-  gpuCheck ??= run('nvidia-smi', ['-L'], { notFound: '' }).then((res) => res.code === 0 && /GPU \d/.test(res.stdout), () => false);
+  gpuCheck ??= run('nvidia-smi', ['-L'], { notFound: '', signal: AbortSignal.timeout(15_000) }).then((res) => res.code === 0 && /GPU \d/.test(res.stdout), () => false);
   return gpuCheck;
 }
 
@@ -68,7 +68,7 @@ export async function findWhisper(settings: Settings): Promise<Whisper> {
   }
   if (!/cuda|gpu/i.test(cli)) return { cli, model, engine: 'cpu', args: [] };
   const cpuCli = path.join(whisperFolder('whisper.cpp'), path.basename(cli));
-  return { cli, model, engine: 'gpu', args: [], cpu: existsSync(cpuCli) ? { cli: cpuCli, args: [] } : undefined };
+  return { cli, model, engine: 'gpu', args: [], cpu: existsSync(cpuCli) ? { cli: cpuCli, args: [] } : { cli, args: ['-ng'] } };
 }
 
 type Card = { device: number; engine: 'gpu' | 'igpu' };
@@ -80,8 +80,8 @@ const cards = new Map<string, Card | undefined>();
  */
 async function vulkanCard(cli: string, model: string): Promise<Card | undefined> {
   if (cards.has(cli)) return cards.get(cli);
-  const args = ['-m', model, '-f', cli, '-dev', '99'];
-  const res = await run(cli, args, { notFound: MISSING, cwd: path.dirname(cli), signal: AbortSignal.timeout(60_000) }).catch(() => undefined);
+  const { cwd, paths: [bin, audio] } = plainPaths([model, cli], [path.dirname(cli), path.dirname(model)]);
+  const res = await run(cli, ['-m', bin, '-f', audio, '-dev', '99'], { notFound: MISSING, cwd, signal: AbortSignal.timeout(60_000) }).catch(() => undefined);
   if (!res) return undefined; // not remembered: it's asked again next time
   const card = pickCard(res.stderr);
   cards.set(cli, card);
@@ -97,6 +97,16 @@ export function pickCard(stderr: string): Card | undefined {
   const own = found.find((c) => c.type === 1); // ggml's GGML_BACKEND_DEVICE_TYPE_GPU; 2 is IGPU
   if (own) return { device: own.device, engine: 'gpu' };
   return found[0] && { device: found[0].device, engine: 'igpu' };
+}
+
+/**
+ * Picks the folder to run whisper-cli in, and how to write the paths of its files. It can't open a model whose path has
+ * letters such as é or я, but those are nearly always in a folder around all of its files (C:\Users\José): seen from one
+ * of `folders`, the paths don't have them.
+ */
+export function plainPaths(files: string[], folders: string[]): { cwd: string; paths: string[] } {
+  const ways = [{ cwd: folders[0], paths: files }, ...folders.map((cwd) => ({ cwd, paths: files.map((f) => path.relative(cwd, f)) }))];
+  return ways.find((way) => way.paths.every((p) => /^[\x20-\x7e]*$/.test(p))) ?? ways[ways.length - 1];
 }
 
 /** Returns the best ggml model in a folder (a large-v3-turbo one if present), or undefined. */
@@ -118,7 +128,7 @@ export function parseWhisperJson(json: unknown): Segment[] {
   const segments: Segment[] = [];
   for (const item of items as { offsets?: { from?: number; to?: number }; text?: string }[]) {
     const text = String(item.text ?? '')
-      .replace(/\[[A-Z_ ]+\]|\((?:music|applause|laughter|silence)\)/gi, '')
+      .replace(/(?<!\S)\[[A-Z_ ]+\]|\((?:music|applause|laughter|silence)\)/gi, '') // but not the one in “colors[index]”
       .replace(/\s+/g, ' ')
       .trim();
     if (!text) continue;
@@ -129,23 +139,26 @@ export function parseWhisperJson(json: unknown): Segment[] {
 
 /**
  * Transcribes a 16 kHz WAV file. `prompt` nudges Whisper toward code words. If the graphics card fails, it tries the
- * processor once before giving up.
+ * processor once before giving up; that takes much longer, so `onFallback` is told.
  */
 export async function transcribe(
   whisper: Whisper,
   wav: string,
-  o: { prompt?: string; signal?: AbortSignal; onProgress?: (fraction: number) => void; log?: (line: string) => void },
+  o: { prompt?: string; signal?: AbortSignal; onProgress?: (fraction: number) => void; onFallback?: () => void; log?: (line: string) => void },
 ): Promise<Speech> {
+  // Less than a tenth of a second of sound: Whisper would fail, or make words up. The caller goes on without speech.
+  if ((await stat(wav)).size < 3200) return { engine: whisper.engine, segments: [] };
   const outBase = wav.replace(/\.wav$/i, '');
   const threads = String(Math.max(1, Math.min(8, os.cpus().length)));
   const attempt = async (cli: string, more: string[]) => {
+    const { cwd, paths: [model, audio, out] } = plainPaths([whisper.model, wav, outBase], [cli, wav, whisper.model].map((f) => path.dirname(f)));
     // Short segments (up to 60 characters, split between words) give precise times for steps and project starts.
-    const args = ['-m', whisper.model, '-f', wav, '-l', 'en', '-oj', '-of', outBase, '-pp', '-t', threads, '-ml', '60', '-sow', ...more];
+    const args = ['-m', model, '-f', audio, '-l', 'en', '-oj', '-of', out, '-pp', '-t', threads, '-ml', '60', '-sow', ...more];
     if (o.prompt) args.push('--prompt', o.prompt);
     return run(cli, args, {
       signal: o.signal,
       notFound: MISSING,
-      cwd: path.dirname(cli), // its DLLs live next to it
+      cwd,
       onLine: (_, line) => {
         const pct = /progress\s*=\s*(\d+)%/.exec(line);
         if (pct) o.onProgress?.(Number(pct[1]) / 100);
@@ -155,14 +168,16 @@ export async function transcribe(
   let engine = whisper.engine;
   let res = await attempt(whisper.cli, whisper.args);
   if (res.code !== 0 && whisper.cpu) {
-    o.log?.(`Whisper on the GPU failed (exit ${res.code}); trying the CPU. ${res.stderr.trim().split('\n').pop()}`);
+    o.log?.(`Whisper on the GPU failed (exit ${res.code}); trying the CPU. ${errorLine(res.stderr)}`);
+    o.onFallback?.();
     engine = 'cpu';
     res = await attempt(whisper.cpu.cli, whisper.cpu.args);
   }
-  if (res.code !== 0) throw new UserError(`Whisper couldn’t transcribe the audio: ${res.stderr.trim().split('\n').pop()?.slice(0, 200)}`);
+  if (res.code !== 0 && /failed to load model/i.test(res.stderr)) throw new UserError(`Whisper couldn’t load its model (${whisper.model}). The file may be damaged: delete it, and install the model again.`);
+  if (res.code !== 0) throw new UserError(`Whisper couldn’t transcribe the audio: ${errorLine(res.stderr)}`);
   try {
     return { engine, segments: parseWhisperJson(JSON.parse(await readFile(`${outBase}.json`, 'utf8'))) };
-  } finally {
-    await rm(`${outBase}.json`, { force: true });
+  } catch (e) {
+    throw new UserError(`Whisper’s text couldn’t be read. The disk may be full. (${(e as Error).message})`);
   }
 }

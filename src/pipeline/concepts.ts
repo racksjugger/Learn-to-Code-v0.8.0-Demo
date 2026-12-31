@@ -2,15 +2,17 @@
 // (lesson model) and splits the example into steps; the questions are checked against the video and a blind second
 // answer, fixed once and dropped if still wrong; then the lesson is put in topic order. Type-along lessons are in index.ts.
 import { plural } from '../../shared/messages';
-import { LANGUAGES, type Attempt, type Evidence as EvidenceKind, type Language, type Project, type QuestionChecks, type Step } from '../../shared/lesson';
+import type { Attempt, Evidence as EvidenceKind, Project, QuestionChecks, Step } from '../../shared/lesson';
 import { firstVisibleStep } from '../../shared/visible';
 import { askClaude, type ClaudeOptions } from '../claude/client';
 import * as prompts from '../claude/prompts';
+import { NOTHING_CHECKED } from '../code/check';
 import { buildScreenIndex, spokenText } from '../confidence';
 import { screenEvidence } from '../media/screen';
 import { CancelledError, UserError } from '../proc';
 import { assembleProject, normalizeFiles, normalizePath } from './assemble';
-import type { Evidence, SourceInfo } from './evidence';
+import { checkAndFix } from './code';
+import { NOTHING_TO_USE, type Evidence, type SourceInfo, type Tools } from './evidence';
 import { fitToMinutes, lessonMinutes } from './fit';
 import { interleave, isSerious, questionProblems, toQuestion, type Draft, type PlannedTopic, type Problem, type Solved } from './questions';
 import type { Tracker } from './status';
@@ -22,6 +24,8 @@ export type ConceptJob = {
   checkModel: string; // the fast model, for the blind second answer
   screen: boolean; // read the code on the screen: the video shows code and "Check against the video screen" is on
   languages: string[]; // from the check call, for a lesson without example code
+  tools: Tools; // for checking the example's code
+  notes: string[]; // for the lesson's notes: packages the video uses
   request?: string; // the learner's lesson request
   t: Tracker;
   ev: Evidence;
@@ -51,6 +55,7 @@ export async function buildConceptProject(job: ConceptJob): Promise<{ project: P
   const captions = src.captions.trim() ? captionLines(src.captions, src.durationSec) : [];
   const speech = ev.speech ? speechLines(ev.speech.segments) : [];
   const frames = used.includes('screen') ? ev.screen!.frames : [];
+  if (ev.quiet() && !frames.length) throw new UserError(NOTHING_TO_USE);
   const evidence: prompts.EvidenceText = {
     screen: frames.length ? screenEvidence(frames) : undefined,
     speech: speech.length ? formatTimed(speech) : undefined,
@@ -81,7 +86,10 @@ export async function buildConceptProject(job: ConceptJob): Promise<{ project: P
     }),
   );
 
-  const files = data.files.some((f) => f.content.trim()) ? normalizeFiles(data.files.filter((f) => f.content.trim())) : [];
+  const written = data.files.some((f) => f.content.trim()) ? normalizeFiles(data.files.filter((f) => f.content.trim())) : [];
+  const { files, check } = written.length
+    ? await checkAndFix(written, { tools: job.tools, model: job.model, details: job.details, claude: job.claude, say: (message) => t.progress(0.6, message), timed: (key, fallback, work) => job.timed(key, fallback, 0.6, 0.6, work) })
+    : { files: [], check: NOTHING_CHECKED };
   const intro = { title: data.title.trim() || src.title, summary: data.summary, youWillBuild: 'A small example that shows each idea in action.', objectives: data.objectives, prerequisites: data.prerequisites };
   let plan: PlannedStep[] = [];
   if (files.length) {
@@ -107,7 +115,9 @@ export async function buildConceptProject(job: ConceptJob): Promise<{ project: P
       folder: '',
       intro,
       gaps: data.gaps,
+      notes: job.notes,
       files,
+      check,
       plan: { steps: fitted.plan },
       durationSec: src.durationSec,
       evidence: used,
@@ -122,7 +132,7 @@ export async function buildConceptProject(job: ConceptJob): Promise<{ project: P
   const checked = await checkQuestions(job, fitted.questions, lines);
   const inVideo = (sec: number | undefined) => (sec !== undefined && Number.isFinite(sec) && sec >= 0 && (!src.durationSec || sec <= src.durationSec) ? Math.round(sec) : undefined);
   const topics: PlannedTopic[] = data.topics.map((topic, i) => {
-    const start = inVideo(findQuoteTime(lines, topic.quote) ?? topic.startSec);
+    const start = inVideo(findQuoteTime(lines, topic.quote, topic.startSec) ?? topic.startSec);
     return {
       id: i + 1,
       title: topic.title.trim() || `Topic ${i + 1}`,
@@ -132,7 +142,7 @@ export async function buildConceptProject(job: ConceptJob): Promise<{ project: P
       questions: checked.kept
         .filter((d) => d.topic === i + 1)
         .map((d) => {
-          const at = inVideo(findQuoteTime(lines, d.out.quote)) ?? start;
+          const at = inVideo(findQuoteTime(lines, d.out.quote, start)) ?? start;
           return { question: d.question, explanation: d.out.explanation.trim(), ...(at !== undefined ? { timestamp: at } : {}) };
         }),
     };
@@ -149,7 +159,7 @@ export async function buildConceptProject(job: ConceptJob): Promise<{ project: P
     title: intro.title,
     folder: '',
     intro: { summary: intro.summary, youWillBuild: intro.youWillBuild, objectives: intro.objectives, prerequisites: intro.prerequisites },
-    languages: fileList.length ? [...new Set(fileList.map((f) => f.language))] : job.languages.filter((l): l is Language => (LANGUAGES as readonly string[]).includes(l)),
+    languages: fileList.length ? [...new Set(fileList.map((f) => f.language))] : job.languages,
     estMinutes: lessonMinutes(steps, minutes),
     files: fileList,
     steps,
@@ -176,7 +186,10 @@ export async function buildConceptProject(job: ConceptJob): Promise<{ project: P
 export async function checkQuestions(job: CheckJob, drafts: Draft[], lines: TimedLine[]): Promise<{ kept: Draft[]; checks?: QuestionChecks }> {
   const { t } = job;
   const ask = job.ask ?? askClaude;
-  if (!drafts.length) return { kept: [] };
+  if (!drafts.length) {
+    t.removeStage('check'); // the learner asked for no questions
+    return { kept: [] };
+  }
   t.addStage('check', 'Check the questions');
   t.stage('check', 'Answering the questions without the answer key…');
   const quoted = (d: Draft) => quoteFound(lines, d.out.quote);

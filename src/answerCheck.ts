@@ -15,7 +15,7 @@ const verdicts = new Map<string, AnswerVerdict>(); // the same answer to the sam
 
 /** Asks Claude (the fast model) whether an answer is right, falling back to the check on this computer when Claude can't answer. */
 export async function checkShortAnswer(input: AnswerToCheck, model: string, opts: ClaudeOptions): Promise<AnswerVerdict> {
-  const key = JSON.stringify([input.question.prompt, input.question.accepted, input.answer.trim()]);
+  const key = JSON.stringify({ ...input, answer: input.answer.trim() });
   const known = verdicts.get(key);
   if (known) return known;
   const timeout = new AbortController();
@@ -28,7 +28,7 @@ export async function checkShortAnswer(input: AnswerToCheck, model: string, opts
         model,
         effort: 'low',
         system: prompts.ANSWER_SYSTEM,
-        prompt: prompts.answerPrompt({ prompt: q.prompt, code: q.code, answerType: q.answerType, accepted: q.accepted, explanation: input.explanation }, input.answer),
+        prompt: prompts.answerPrompt({ prompt: q.prompt, code: q.code, language: input.language, answerType: q.answerType, accepted: q.accepted, explanation: input.explanation }, input.answer),
         schema: prompts.AnswerResult,
       },
       { ...opts, signal: timeout.signal },
@@ -49,7 +49,7 @@ export async function checkShortAnswer(input: AnswerToCheck, model: string, opts
 /** Says in a few words why Claude couldn't check an answer, for the note under it. */
 function whyOffline(e: unknown, timedOut: boolean): string {
   if (timedOut) return 'it took too long to answer';
-  if (e instanceof UserError && !(e instanceof ClaudeError)) return 'Claude Code wasn’t found'; // run() couldn't start `claude`
+  if (e instanceof UserError && !(e instanceof ClaudeError)) return 'Claude Code couldn’t be started'; // it isn't there, or it's blocked
   if (!(e instanceof ClaudeError)) return 'it couldn’t be reached';
   if (e.kind === 'login') return 'Claude Code isn’t logged in';
   if (e.kind === 'limit') return 'you’ve reached your Claude usage limit';

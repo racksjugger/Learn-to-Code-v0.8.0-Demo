@@ -27,4 +27,17 @@ describe('short answers checked on this computer', () => {
     expect(answerMatches('display: block', code(['display: flex']), 'css')).toBe(false);
     expect(answerMatches('', code(['display: flex']), 'css')).toBe(false);
   });
+
+  it('knows an answer that is only punctuation', () => {
+    expect(answerMatches(';', text(['semicolon', ';']), 'c')).toBe(true);
+    expect(answerMatches(' : ', text(['a colon', ':']), 'python')).toBe(true);
+    expect(answerMatches('()', text(['()']), 'python')).toBe(true);
+    expect(answerMatches(':', text([';']), 'c')).toBe(false);
+    expect(answerMatches(';', text(['row']), 'css')).toBe(false);
+    expect(answerMatches(';', code([';']), 'c')).toBe(true);
+    expect(answerMatches(' ; ', code(['&', ';']), 'c')).toBe(true);
+    expect(answerMatches(';', code(['&']), 'c')).toBe(false);
+    expect(answerMatches('&', code(['&']), 'c')).toBe(true);
+    expect(answerMatches('  ', code([';']), 'c')).toBe(false);
+  });
 });

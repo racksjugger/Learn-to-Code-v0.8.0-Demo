@@ -5,7 +5,7 @@
 export type Page = {
   file: string; // the HTML file to show
   code: Record<string, string>; // the project's HTML, CSS and JavaScript, by path
-  media: Record<string, { type: string; base64: string }>; // the pictures, sounds and fonts in its folder, by path
+  media: Record<string, { type: string; base64?: string }>; // the pictures, sounds and fonts in its folder, by path; without `base64` if there was no room for it
 };
 
 /** Stands in for localStorage and sessionStorage: works like them on the values in `data`, and calls `save` after each change. */
@@ -95,22 +95,77 @@ export function openPage(storage: typeof pageStorage, { file: page, code, media 
   Object.defineProperty(window, 'name', { configurable: true, get: () => name, set: (value) => (name = String(value)) });
   Object.defineProperty(document, 'cookie', { get: () => '', set: () => undefined });
 
-  /** Keeps the page in the preview when it would go to another one. */
+  /** Says why the page stays in the preview when it would go to another one. */
+  const explain = () => console.warn('The preview doesn’t open other pages or send forms. Open the page in your browser to try that.');
+  /** Keeps the page in the preview. */
   const stay = (e: Event) => {
     if (e.defaultPrevented) return;
     e.preventDefault();
-    console.warn('The preview doesn’t open links or send forms. Open the page in your browser to try that.');
+    explain();
   };
-  addEventListener('click', (e) => {
+  /** Handles clicks on links. */
+  const click = (e: Event) => {
     const link = e.target instanceof Element && e.target.closest('a[href]')?.getAttribute('href');
-    if (typeof link === 'string' && !/^\s*(#|javascript:)/i.test(link)) stay(e);
-  });
-  addEventListener('submit', (e) => {
+    if (typeof link !== 'string' || /^\s*#/.test(link)) return;
+    const js = /^\s*javascript:([\s\S]*)/i.exec(link)?.[1];
+    if (js === undefined) return stay(e);
+    if (e.defaultPrevented) return;
+    e.preventDefault();
+    (0, eval)(js); // the frame doesn't run these by itself
+  };
+  /** Handles forms that are sent. */
+  const submit = (e: Event) => {
     if ((e.target as Element).getAttribute('method')?.toLowerCase() !== 'dialog') stay(e);
-  });
+  };
+  /** Says what the page can't load because of the preview's rules. */
+  const blocked = ({ blockedURI, effectiveDirective }: SecurityPolicyViolationEvent) => {
+    if (effectiveDirective === 'form-action') explain();
+    else if (/^https?:/.test(blockedURI)) console.warn(`The preview can’t load “${blockedURI}”. Open the page in your browser to see all of it.`);
+  };
+  /** Explains the errors that come from the preview, and not from the learner's code. */
+  const failed = (e: Event) => {
+    const { message, reason } = e as Partial<ErrorEvent & PromiseRejectionEvent>;
+    const text = String(reason?.message ?? message);
+    if (/on 'Location'/.test(text)) explain();
+    if (/'fetch'.* parse URL|'XMLHttpRequest': Invalid URL/.test(text)) console.warn('A page’s code can load other files only from a web server, so that doesn’t work in the preview.');
+  };
+  /** Listens to the page. Doing it twice changes nothing, but document.write() can end it. */
+  const listen = () => {
+    addEventListener('click', click);
+    addEventListener('submit', submit);
+    addEventListener('securitypolicyviolation', blocked);
+    addEventListener('error', failed);
+    addEventListener('unhandledrejection', failed);
+  };
+  listen();
+  window.open = () => {
+    explain();
+    return null;
+  };
+  // A page that focuses its text box when it opens would take the keyboard away from the lesson, at every step.
+  for (const { prototype } of [HTMLElement, SVGElement]) {
+    const { focus } = prototype;
+    prototype.focus = function (options) {
+      if (document.hasFocus()) focus.call(this, options);
+    };
+  }
+  for (const { prototype } of [HTMLInputElement, HTMLTextAreaElement]) {
+    const { select } = prototype;
+    prototype.select = function () {
+      if (document.hasFocus()) select.call(this);
+    };
+  }
+  const { showModal } = HTMLDialogElement.prototype;
+  HTMLDialogElement.prototype.showModal = function () {
+    const { inert } = this;
+    this.inert ||= !document.hasFocus(); // then it opens without taking the keyboard
+    showModal.call(this);
+    this.inert = inert;
+  };
 
   const urls: Record<string, string> = Object.create(null); // where each file is, by its path in small letters
-  const paths: Record<string, string> = Object.create(null); // and the other way around
+  const paths: Record<string, string> = Object.create(null); // and the other way around, as the page wrote it
+  const tooBig = new Set<string>(); // the files there was no room for
   /** Makes a file that the page can load, and returns where it is. */
   function add(path: string, type: string, data: BlobPart): string {
     const url = URL.createObjectURL(new Blob([data], { type }));
@@ -128,15 +183,18 @@ export function openPage(storage: typeof pageStorage, { file: page, code, media 
         if (/\.css$/i.test(file)) add(file, 'text/css', styles(code[file], file));
         else add(file, 'text/javascript', imports(code[file], file));
       }
-      return urls[path] || undefined;
+      if (tooBig.delete(path)) console.warn(`“${path}” is too big for the preview. Open the page in your browser to see it.`);
+      const url = urls[path];
+      if (url && from === page) paths[url] = link;
+      return url || undefined;
     } catch {
       return undefined; // it isn't a link
     }
   }
   /** Puts in the files that styles use, as in url(cat.png) and @import "more.css". */
   function styles(css: string, from = page): string {
-    return css.replace(/(@import\s+)(["'])([^"']+)\2|url\(\s*(["']?)([^"'()]+)\4\s*\)/gi, (all, start = '', _quote, more?: string, _quote2?: string, link?: string) => {
-      const url = locate((more ?? link)!, from);
+    return css.replace(/(@import\s+)(["'])([^"']+)\2|url\(\s*(?:"([^"]+)"|'([^']+)'|([^"'()]+?))\s*\)/gi, (all, start = '', _quote, more?: string, a?: string, b?: string, c?: string) => {
+      const url = locate((more ?? a ?? b ?? c)!, from);
       return url ? `${start}url(${url})` : all;
     });
   }
@@ -147,11 +205,38 @@ export function openPage(storage: typeof pageStorage, { file: page, code, media 
       return url ? start + quote + url + quote : all;
     });
   }
-  for (const [path, { type, base64 }] of Object.entries(media)) add(path, type, Uint8Array.from(atob(base64), (c) => c.charCodeAt(0)));
+  /** Puts in the files that an attribute points to. */
+  function linked(tag: string, attribute: string, value: string): string {
+    if (attribute === 'style') return styles(value);
+    if (attribute === 'srcset') return value.replace(/[^\s,]+/g, (link) => locate(link) ?? link);
+    return attribute === 'src' || attribute === 'poster' || (attribute === 'href' && /^(link|image)$/i.test(tag)) ? (locate(value) ?? value) : value;
+  }
+  for (const [path, { type, base64 }] of Object.entries(media)) {
+    if (base64 === undefined) tooBig.add(path.toLowerCase());
+    else add(path, type, Uint8Array.from(atob(base64), (c) => c.charCodeAt(0)));
+  }
+
+  // Code that reads the page finds the links as they were written.
+  const { getAttribute } = Element.prototype;
+  /** Puts back the links that were replaced. */
+  const written = (text: string) => text.replace(/blob:null\/[-\w]+/g, (url) => paths[url] ?? url);
+  Element.prototype.getAttribute = function (attribute) {
+    const value = getAttribute.call(this, attribute);
+    return value && written(value);
+  };
+  for (const html of ['innerHTML', 'outerHTML']) {
+    const real = Object.getOwnPropertyDescriptor(Element.prototype, html)!;
+    Object.defineProperty(Element.prototype, html, {
+      ...real,
+      get() {
+        return written(real.get!.call(this));
+      },
+    });
+  }
 
   /** Makes an attribute work that doesn't by itself in the frame: an event's code (onclick="start()"), or a file set by the page's own code. */
   function work(element: Element, attribute: string): void {
-    const value = element.getAttribute(attribute);
+    const value = getAttribute.call(element, attribute);
     if (attribute.startsWith('on')) {
       let run: unknown = null;
       try {
@@ -161,13 +246,14 @@ export function openPage(storage: typeof pageStorage, { file: page, code, media 
         // it's still being typed
       }
       Object.assign(element, { [attribute]: run });
-    } else if (value && attribute === 'src') {
-      const url = locate(value);
-      if (url) element.setAttribute('src', url);
-    } else if (value && attribute === 'style' && styles(value) !== value) element.setAttribute('style', styles(value));
+    } else if (value) {
+      const link = linked(element.localName, attribute, value);
+      if (link !== value) element.setAttribute(attribute, link);
+    }
   }
   const seen = new WeakSet<Element>();
   new MutationObserver((changes) => {
+    listen();
     for (const { target, attributeName, addedNodes } of changes) {
       if (attributeName) work(target as Element, attributeName);
       for (const node of addedNodes) {
@@ -182,7 +268,7 @@ export function openPage(storage: typeof pageStorage, { file: page, code, media 
 
   // Pictures and sounds that aren't on the page yet: img.src = 'cat.png', new Audio('beep.mp3').
   if (Object.keys(media).length) {
-    for (const { prototype } of [HTMLImageElement, HTMLMediaElement]) {
+    for (const { prototype } of [HTMLImageElement, HTMLMediaElement, HTMLSourceElement]) {
       const src = Object.getOwnPropertyDescriptor(prototype, 'src')!;
       Object.defineProperty(prototype, 'src', {
         ...src,
@@ -205,15 +291,24 @@ export function openPage(storage: typeof pageStorage, { file: page, code, media 
     });
   }
 
-  const html = styles(code[page] ?? '')
-    .replace(/\b(src|href|poster)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'<>]+))/gi, (all, attribute: string, a?: string, b?: string, c?: string) => {
-      const url = locate(a ?? b ?? c ?? '');
-      return url ? `${attribute}="${url}"` : all;
-    })
-    // The frame runs only scripts that are files, so the page's own scripts become files.
-    .replace(/(<(?=script\b)[^>]*)>([\s\S]*?)(<\/script)/gi, (all, tag: string, js: string, end: string) => {
-      const inline = js.trim() && !/\bsrc\s*=/i.test(tag) && (!/\btype\s*=/i.test(tag) || /\btype\s*=\s*["']?(module|(text|application)\/javascript)\b/i.test(tag));
-      return inline ? `${tag} src="${URL.createObjectURL(new Blob([imports(js)], { type: 'text/javascript' }))}">${end}` : all;
-    });
+  // Only tags are changed: a link in a text, a comment or a script's own code stays as it is.
+  const html = (code[page] ?? '').replace(
+    /<!--[\s\S]*?(?:-->|$)|<(?:(script|style|textarea|title)\b((?:"[^"]*"|'[^']*'|[^"'>])*)>([\s\S]*?)(<\/\1\s*>|$)|([a-z][^\s>/]*)((?:"[^"]*"|'[^']*'|[^"'>])*)>)/gi,
+    (all, raw?: string, rawAttributes?: string, inside?: string, end?: string, name?: string, attributes?: string) => {
+      const tag = raw ?? name;
+      if (!tag) return all;
+      const links = (rawAttributes ?? attributes)!.replace(/([^\s"'=<>/]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'<>]+))/g, (written, attribute: string, a?: string, b?: string, c?: string) => {
+        const value = (a ?? b ?? c)!;
+        const link = linked(tag, attribute.toLowerCase(), value);
+        const quote = b === undefined ? '"' : "'";
+        return link === value ? written : `${attribute}=${quote}${link}${quote}`;
+      });
+      if (!raw) return `<${tag}${links}>`;
+      if (/^style$/i.test(raw)) return `<${tag}${links}>${styles(inside!)}${end}`;
+      // The frame runs only scripts that are files, so the page's own scripts become files.
+      const inline = /^script$/i.test(raw) && inside!.trim() && !/\bsrc\s*=/i.test(links) && (!/\btype\s*=/i.test(links) || /\btype\s*=\s*["']?(module|(text|application)\/javascript)\b/i.test(links));
+      return inline ? `<${tag}${links} src="${URL.createObjectURL(new Blob([imports(inside!)], { type: 'text/javascript' }))}">${end}` : `<${tag}${links}>${inside}${end}`;
+    },
+  );
   document.write(html);
 }

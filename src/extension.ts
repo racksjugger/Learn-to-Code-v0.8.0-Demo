@@ -26,6 +26,7 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand('learnToCode.newLesson', () => app.openHome()),
     vscode.commands.registerCommand('learnToCode.openLessonFile', () => app.openLesson()),
     vscode.commands.registerCommand('learnToCode.openVideoFile', () => app.openVideoFile()),
+    vscode.commands.registerCommand('learnToCode.changeTheme', () => app.changeTheme()),
   );
   const onStartup = context.extensionMode === vscode.ExtensionMode.Development || vscode.workspace.getConfiguration('learnToCode').get<boolean>('openHomeOnStartup');
   if (onStartup || view.visible) void openAtStartup(app);
@@ -40,7 +41,7 @@ async function openAtStartup(app: Controller): Promise<void> {
   await app.revealOrOpenHome();
 }
 
-/** Stops a lesson that is still being built. */
-export function deactivate(): void {
-  controller?.dispose();
+/** Stops a lesson that is still being built, and lets VS Code wait for progress that is still being saved. */
+export function deactivate(): Promise<void> | undefined {
+  return controller?.dispose();
 }

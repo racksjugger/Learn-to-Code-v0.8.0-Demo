@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { run, UserError } from '../proc';
 import { findClaude } from './find';
 
+/** A usage window; `status` is "rejected" once Claude refuses requests. */
 export type RateLimit = { status: string; window: 'five_hour' | 'seven_day'; utilization: number; resetsAt: number };
 
 export type ClaudeOptions = {
@@ -45,6 +46,7 @@ export class ClaudeError extends UserError {
   }
 }
 
+const CHECK_MS = 120_000; // a model check takes a few seconds
 const NOT_FOUND = 'Claude Code (the `claude` command) wasn’t found. Install it and log in, or set learnToCode.claudePath.';
 
 /** Asks Claude for JSON matching `schema`: no tools, no MCP servers, no CLAUDE.md, nothing saved to disk. */
@@ -86,12 +88,15 @@ export async function askClaude<T>(req: ClaudeRequest<T>, opts: ClaudeOptions): 
   return { data: parsed.data, model: parser.model ?? req.model, tokensIn: parser.tokensIn, tokensOut: parser.tokensOut, seconds, maxOutputTokens: parser.maxOutputTokens };
 }
 
-/** Checks that a model can be used by asking it for a tiny answer, returning its full name. */
-export async function checkModel(model: string, opts: ClaudeOptions): Promise<{ fullName: string; maxOutputTokens?: number }> {
+/** Checks that a model can be used by asking it for a tiny answer, returning its full name. It ends after two minutes: builds share a check. */
+export async function checkModel(model: string, opts: Omit<ClaudeOptions, 'signal'>): Promise<{ fullName: string; maxOutputTokens?: number }> {
+  const signal = AbortSignal.timeout(CHECK_MS);
   const reply = await askClaude(
     { label: 'model check', model, effort: 'low', system: 'Answer in JSON.', prompt: 'Set ok to true.', schema: z.object({ ok: z.boolean() }) },
-    opts,
-  );
+    { ...opts, signal },
+  ).catch((e) => {
+    throw signal.aborted ? new ClaudeError('failed', 'Claude Code didn’t answer in two minutes. Check your internet connection, then try again.') : e;
+  });
   return { fullName: reply.model, maxOutputTokens: reply.maxOutputTokens };
 }
 
@@ -140,11 +145,12 @@ export class StreamParser {
     } catch {
       return;
     }
+    if (!e) return; // null is JSON too
     if (e.type === 'stream_event') this.streamEvent(e.event ?? {});
     else if (e.type === 'rate_limit_event') this.rateLimitEvent(e.rate_limit_info ?? {});
     else if (e.type === 'result') {
       this.result = e as ResultEvent;
-      for (const usage of Object.values(this.result.modelUsage ?? {})) this.maxOutputTokens ??= usage.maxOutputTokens;
+      for (const usage of Object.values(this.result.modelUsage ?? {})) this.maxOutputTokens ??= usage?.maxOutputTokens;
     }
   }
 
@@ -180,18 +186,17 @@ export class StreamParser {
     }
   }
 
-  /** Keeps the most constrained usage window from a rate_limit_event. */
+  /** Keeps the usage window that matters most from a rate_limit_event: the one that Claude refuses requests for, else the fullest one. */
   private rateLimitEvent(info: Record<string, any>): void {
-    const windows = info.unifiedWindows ?? {};
+    const status = info.status ?? 'allowed'; // a window's own status isn't enough: extra usage can go on past its limit
     let best: RateLimit | undefined;
     for (const window of ['five_hour', 'seven_day'] as const) {
-      const w = windows[window];
-      if (!w || typeof w.utilization !== 'number') continue;
-      const limit: RateLimit = { status: w.status ?? info.status ?? 'allowed', window, utilization: w.utilization, resetsAt: w.resetsAt ?? info.resetsAt ?? 0 };
-      if (!best || limit.status !== 'allowed' || (best.status === 'allowed' && limit.utilization > best.utilization)) best = limit;
+      const w = info.unifiedWindows?.[window];
+      if (typeof w?.utilization !== 'number' || (best && best.utilization >= w.utilization)) continue;
+      best = { status, window, utilization: w.utilization, resetsAt: w.resetsAt ?? info.resetsAt ?? 0 };
     }
-    if (!best && typeof info.resetsAt === 'number') {
-      best = { status: info.status ?? 'allowed', window: info.rateLimitType === 'seven_day' ? 'seven_day' : 'five_hour', utilization: info.status === 'allowed' ? 0 : 1, resetsAt: info.resetsAt };
+    if (typeof info.resetsAt === 'number' && (!best || status === 'rejected')) {
+      best = { status, window: /^seven_day/.test(info.rateLimitType) ? 'seven_day' : 'five_hour', utilization: status === 'allowed' ? 0 : 1, resetsAt: info.resetsAt };
     }
     if (!best) return;
     this.rateLimit = best;
@@ -212,7 +217,7 @@ export function resultError(out: ResultEvent, parser: Pick<StreamParser, 'stopRe
   if (/\/login|log ?in|api key|authenticat|credential/i.test(text)) {
     return new ClaudeError('login', 'Claude Code isn’t logged in. Run `claude` in a terminal, log in, then try again.');
   }
-  if (out.api_error_status === 429 || /hit your limit|usage limit|rate.?limit/i.test(text) || parser.rateLimit?.status === 'rejected') {
+  if (out.api_error_status === 429 || /hit your .{0,40}limit|usage limit|rate.?limit|out of (extra )?usage/i.test(text) || parser.rateLimit?.status === 'rejected') {
     return new ClaudeError('limit', 'You’ve reached your Claude usage limit.', parser.rateLimit?.resetsAt);
   }
   return new Error(`Claude couldn’t finish: ${text.slice(0, 300)}`);

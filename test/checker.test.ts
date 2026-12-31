@@ -55,7 +55,7 @@ describe('checkTyped', () => {
 
   it('reports extra code', () => {
     const result = checkTyped('<li>One</li>\n<li>Two</li>', '<li>One</li>', 'html');
-    expect(result).toMatchObject({ ok: false, offset: '<li>One</li>'.length });
+    expect(result).toMatchObject({ ok: false, offset: '<li>One</li>\n'.length });
     if (!result.ok) expect(result.message).toContain('extra code');
   });
 

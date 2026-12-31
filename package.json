@@ -2,9 +2,10 @@
   "name": "learn-to-code",
   "displayName": "Learn to Code!",
   "description": "Turn a coding tutorial video into a lesson for beginners: type along with the project, or learn its ideas with examples and questions.",
-  "version": "0.8.0",
+  "version": "0.9.1",
   "publisher": "local",
   "private": true,
+  "icon": "resources/icon.png",
   "engines": {
     "vscode": "^1.103.0"
   },
@@ -12,6 +13,15 @@
     "Education"
   ],
   "main": "./dist/extension.js",
+  "extensionKind": [
+    "ui"
+  ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": true
+    },
+    "virtualWorkspaces": true
+  },
   "contributes": {
     "commands": [
       {
@@ -27,6 +37,11 @@
       {
         "command": "learnToCode.openVideoFile",
         "title": "Open Video File…",
+        "category": "Learn to Code!"
+      },
+      {
+        "command": "learnToCode.changeTheme",
+        "title": "Change Theme",
         "category": "Learn to Code!"
       }
     ],
@@ -86,6 +101,24 @@
           "default": "haiku",
           "description": "Claude model that reads the code shown in video frames."
         },
+        "learnToCode.theme": {
+          "type": "string",
+          "scope": "application",
+          "enum": [
+            "dark",
+            "light",
+            "contrast",
+            "vscode"
+          ],
+          "enumItemLabels": [
+            "Dark",
+            "Light",
+            "High contrast",
+            "Same as VS Code"
+          ],
+          "default": "dark",
+          "description": "Colors of Learn to Code's screens. Also set from Home."
+        },
         "learnToCode.openHomeOnStartup": {
           "type": "boolean",
           "scope": "application",
@@ -121,6 +154,15 @@
           "scope": "machine",
           "default": "",
           "markdownDescription": "Path to `yt-dlp`, used for temporary audio and video downloads. Empty: the one that comes with Agent Reach."
+        },
+        "learnToCode.languagePaths": {
+          "type": "object",
+          "scope": "machine",
+          "default": {},
+          "additionalProperties": {
+            "type": "string"
+          },
+          "markdownDescription": "Programs that check and run the code of lessons, by language, for ones that aren't found by themselves. **I already have it…** fills this in. For example `{ \"c\": \"D:\\\\mingw64\\\\bin\\\\gcc.exe\" }`."
         }
       }
     }
@@ -134,14 +176,30 @@
     "test": "vitest run",
     "vscode:prepublish": "node esbuild.mjs --production && vite build",
     "package": "vsce package --no-dependencies --allow-missing-repository --skip-license",
+    "notices": "node scripts/notices.mjs",
     "test-video": "node esbuild.mjs && node dist/make-test-video.js"
   },
   "dependencies": {
     "@codemirror/commands": "^6.8.1",
+    "@codemirror/lang-cpp": "^6.0.3",
     "@codemirror/lang-css": "^6.3.1",
+    "@codemirror/lang-go": "^6.0.1",
     "@codemirror/lang-html": "^6.4.9",
+    "@codemirror/lang-java": "^6.0.3",
     "@codemirror/lang-javascript": "^6.2.4",
+    "@codemirror/lang-json": "^6.0.2",
+    "@codemirror/lang-less": "^6.0.2",
+    "@codemirror/lang-markdown": "^6.5.3",
+    "@codemirror/lang-php": "^6.0.2",
+    "@codemirror/lang-python": "^6.2.1",
+    "@codemirror/lang-rust": "^6.0.2",
+    "@codemirror/lang-sass": "^6.0.2",
+    "@codemirror/lang-sql": "^6.10.0",
+    "@codemirror/lang-wast": "^6.0.2",
+    "@codemirror/lang-xml": "^6.1.0",
+    "@codemirror/lang-yaml": "^6.1.4",
     "@codemirror/language": "^6.11.0",
+    "@codemirror/legacy-modes": "^6.5.5",
     "@codemirror/state": "^6.5.2",
     "@codemirror/view": "^6.36.8",
     "@lezer/highlight": "^1.2.1",

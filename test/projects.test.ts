@@ -1,14 +1,17 @@
-import { mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { mkdir, mkdtemp, readdir, readFile, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { LessonFileError, readLesson } from '../shared/lesson';
-import { jumpTo, newProgress, recordHint, recordTry } from '../shared/progress';
+import { LessonFileError, readLesson, SAFE_FOLDER } from '../shared/lesson';
+import { jumpTo, newProgress, passStep, recordHint, recordTry, type Progress, type ProjectProgress } from '../shared/progress';
+import { run } from '../src/proc';
 import {
   checkDeletable,
   checkOwnFolder,
   copyTitle,
   createFolder,
+  documentsFolder,
   duplicateFolder,
   emptyFolder,
   generatedTitle,
@@ -17,6 +20,7 @@ import {
   openLessonPath,
   projectFolderNames,
   ProjectIndex,
+  projectsRoot,
   renameFolder,
   safeFolderName,
   saveLessonFile,
@@ -27,6 +31,8 @@ import {
 import { Cache } from '../src/store';
 import concepts from '../fixtures/lessons/sample-concepts.json';
 import sample from '../fixtures/lessons/sample-todo.json';
+
+vi.mock('../src/proc', async (original) => ({ ...(await original<typeof import('../src/proc')>()), run: vi.fn() }));
 
 const T = '2026-11-24T10:00:00.000Z';
 let root: string;
@@ -51,6 +57,13 @@ describe('folder names', () => {
     expect(safeFolderName('Stopwatch App (copy)')).toBe('Stopwatch App (copy)');
   });
 
+  it('keeps names whole that end in an emoji, or start with a word Windows reserves', () => {
+    // Half an emoji can't be in a folder's name, and a lesson can only be opened again when its mini lessons' folders are safe.
+    expect(safeFolderName(`${'x'.repeat(59)}😀 and more`)).toBe('x'.repeat(59));
+    expect(safeFolderName(`${'😀'.repeat(40)} (copy 3)`)).toBe(`${'😀'.repeat(25)} (copy 3)`);
+    for (const title of ['Aux.js in 5 minutes', 'Con. artist game', 'nul', `${'x'.repeat(59)}😀`]) expect(safeFolderName(title)).toMatch(SAFE_FOLDER);
+  });
+
   it('gives mini lessons distinct subfolders', () => {
     expect(projectFolderNames(['Calculator', 'To-Do List', 'calculator'])).toEqual(['Calculator', 'To-Do List', 'calculator 2']);
   });
@@ -59,6 +72,30 @@ describe('folder names', () => {
     const a = await createFolder(root, 'Stopwatch App');
     const b = await createFolder(root, 'Stopwatch App');
     expect([path.basename(a), path.basename(b)]).toEqual(['Stopwatch App', 'Stopwatch App 2']);
+  });
+});
+
+describe('the projects folder', () => {
+  it('follows Documents, also when its name has letters that `reg` can’t print', async () => {
+    const documents = path.join(root, 'N’Ko ߒߞߏ');
+    await mkdir(documents);
+    /** Answers like `reg`: what it prints has other letters than the file it writes. */
+    const reg = async (_cmd: string, args: string[], { cwd }: { cwd?: string }) => {
+      const text = `\uFEFFWindows Registry Editor Version 5.00\r\n\r\n[HKEY_CURRENT_USER\\Shell Folders]\r\n"AppData"="C:\\\\x"\r\n"Personal"="${documents.replaceAll('\\', '\\\\')}"\r\n`;
+      if (args[0] === 'export') await writeFile(path.join(cwd!, args[2]), text, 'utf16le');
+      return { code: 0, stdout: `    Personal    REG_SZ    ${documents.replace(/[^ -~]/g, '?')}`, stderr: '' };
+    };
+    vi.mocked(run).mockImplementation(reg as unknown as typeof run);
+    expect(await documentsFolder()).toBe(documents);
+    expect(await projectsRoot('')).toBe(path.join(documents, 'Learn to Code'));
+    vi.mocked(run).mockRejectedValue(new Error('reg is turned off'));
+    expect(await documentsFolder()).toBe(path.join(os.homedir(), 'Documents'));
+  });
+
+  it('is the same wherever VS Code is started, when the setting isn’t a full path', async () => {
+    expect(await projectsRoot(' ~/Lessons ')).toBe(path.join(os.homedir(), 'Lessons'));
+    expect(await projectsRoot('Lessons')).toBe(path.join(os.homedir(), 'Lessons'));
+    expect(await projectsRoot(root)).toBe(root);
   });
 });
 
@@ -75,13 +112,54 @@ describe('project folders and saved progress', () => {
     expect(await readFile(path.join(folder, 'style.css'), 'utf8')).toBe(`${project.steps[cssStep].code}\n`);
     expect(await stat(path.join(folder, 'script.js')).catch(() => null)).toBeNull();
 
-    progress.projects.p1 = jumpTo(progress.projects.p1, project.steps, project.steps.length, T);
-    await saveProgress(folder, lesson, progress);
-    expect(await readFile(path.join(folder, 'script.js'), 'utf8')).toBe(project.finalProject['script.js']);
-
     progress.projects.p1 = jumpTo(progress.projects.p1, project.steps, 0, T);
     await saveProgress(folder, lesson, progress);
     expect(await stat(path.join(folder, 'index.html')).catch(() => null)).toBeNull();
+  });
+
+  it('keeps all the code of a finished project, also when the learner goes back to a step they skipped', async () => {
+    const lesson = readLesson(sample);
+    const { steps, finalProject } = lesson.projects[0];
+    const folder = await createFolder(root, lesson.title);
+    const progress = newProgress(lesson, true, 'p1', T);
+    progress.projects.p1 = jumpTo(progress.projects.p1, steps, steps.length, T);
+    for (const index of [steps.length, 0, 3]) {
+      progress.projects.p1 = jumpTo(progress.projects.p1, steps, index, T);
+      await saveProgress(folder, lesson, progress);
+      for (const [file, code] of Object.entries(finalProject)) expect(await readFile(path.join(folder, file), 'utf8')).toBe(code);
+    }
+  });
+
+  it('makes the folder again, whole, when it was renamed in Explorer while the lesson is open', async () => {
+    const one = readLesson(sample);
+    const lesson = { ...one, projects: ['p1', 'p2'].map((id) => ({ ...one.projects[0], id, folder: id })) };
+    const folder = await createFolder(root, 'To-Do List');
+    await saveLessonFile(folder, lesson);
+    const progress = newProgress(lesson, true, 'p1', T);
+    /** Goes to step `index` of a project and saves. */
+    const goTo = (id: string, index: number) => {
+      progress.currentProject = id;
+      progress.projects[id] = jumpTo(progress.projects[id] ?? progress.projects.p1, lesson.projects[0].steps, index, T);
+      return saveProgress(folder, lesson, progress);
+    };
+    await goTo('p1', 3);
+    await goTo('p2', 3);
+    await rename(folder, path.join(root, 'My list'));
+    await goTo('p2', 9);
+    const listed = await new ProjectIndex(path.join(root, 'projects.json')).list(root);
+    expect(listed.map((e) => [path.basename(e.path), e.step]).sort()).toEqual([['My list', 6], ['To-Do List', 12]]);
+    expect((await openLessonPath(folder)).progress?.projects.p2.index).toBe(9);
+    expect(await readdir(path.join(folder, 'p1'))).toContain('index.html'); // the other mini lesson's code too
+  });
+
+  it('marks a PowerShell script with accents as UTF-8, which Windows PowerShell needs', async () => {
+    const lesson = structuredClone(readLesson(sample));
+    const steps = [{ id: 1, type: 'new_file' as const, file: 'a.ps1', code: 'Write-Host "é"', explanation: '' }, { id: 2, type: 'new_file' as const, file: 'b.ps1', code: 'Write-Host "e"', explanation: '' }];
+    const project = { ...lesson.projects[0], files: steps.map((s) => ({ path: s.file, language: 'powershell' })), steps };
+    const folder = await createFolder(root, 'PowerShell');
+    await writeCode(folder, project, 2);
+    expect(await readFile(path.join(folder, 'a.ps1'), 'utf8')).toBe('\uFEFFWrite-Host "é"\n');
+    expect(await readFile(path.join(folder, 'b.ps1'), 'utf8')).toBe('Write-Host "e"\n');
   });
 
   it('keeps step results and question settings through saving and reopening', async () => {
@@ -144,8 +222,48 @@ describe('project folders and saved progress', () => {
     // The next save doesn't put the zeros in the backup.
     await save(8);
     expect((await openLessonPath(folder)).progress?.projects.p1.index).toBe(8);
+    await writeFile(file, '{}');
+    expect((await openLessonPath(folder)).progress?.projects.p1.index).toBe(6);
+    // Nor anything else that isn't progress.
+    await save(9);
     await writeFile(file, '');
     expect((await openLessonPath(folder)).progress?.projects.p1.index).toBe(6);
+  });
+
+  it('makes sense of a progress.json that was changed by hand', async () => {
+    const lesson = readLesson(sample);
+    const { steps } = lesson.projects[0];
+    const folder = await createFolder(root, lesson.title);
+    await saveLessonFile(folder, lesson);
+    /** Opens the lesson with changes to its saved progress. */
+    const open = async (changes: Partial<ProjectProgress>) => {
+      const progress = newProgress(lesson, true, 'p1', T);
+      const saved = { ...progress, projects: { p1: { ...progress.projects.p1, ...changes }, other: { ...progress.projects.p1, skipped: [1, 2] } } };
+      await writeFile(path.join(folder, '.learn-to-code', 'progress.json'), `\uFEFF${JSON.stringify(saved)}`);
+      return (await openLessonPath(folder)).progress!;
+    };
+    const past = (await open({ index: 500, reached: 2 })).projects.p1;
+    expect([past.index, past.reached]).toEqual([steps.length - 1, steps.length - 1]);
+    expect(passStep(past, steps, T).completedAt).toBe(T); // the lesson can be finished
+    expect((await open({ index: 500, reached: 500, completedAt: T })).projects.p1.index).toBe(steps.length);
+    const code = steps.findIndex((s) => s.type !== 'explain');
+    const skipped = await open({ index: code + 1, reached: code + 1, skipped: [steps[code].id, steps[code].id, 999] });
+    expect(skipped.projects.p1.skipped).toEqual([steps[code].id]);
+    expect(indexEntry(folder, lesson, skipped).skipped).toBe(1);
+  });
+
+  it('takes a progress.json that no lesson could have for a broken one', async () => {
+    const lesson = readLesson(sample);
+    const folder = await createFolder(root, lesson.title);
+    const progress = newProgress(lesson, true, 'p1', T);
+    progress.projects.p1 = jumpTo(progress.projects.p1, lesson.projects[0].steps, 6, T);
+    for (let saves = 0; saves < 2; saves++) await saveProgress(folder, lesson, progress); // the second one makes the backup
+    const huge = JSON.stringify({ ...progress, currentProject: 'x' }).padEnd(5_000_001);
+    const wrong = JSON.stringify({ ...progress, projects: { p1: { ...progress.projects.p1, skipped: Array(200_000).fill('x') } } });
+    for (const text of [huge, wrong]) {
+      await writeFile(path.join(folder, '.learn-to-code', 'progress.json'), text);
+      expect((await openLessonPath(folder)).progress).toEqual(progress);
+    }
   });
 
   it('shows plain messages for foreign, newer and damaged files', async () => {
@@ -186,6 +304,78 @@ describe('the project index (projects.json)', () => {
     expect(after.map((e) => [path.basename(e.path), !!e.hidden])).toEqual([['Found', true]]);
   });
 
+  it('keeps what changes while it looks through the folders', async () => {
+    const lesson = readLesson(sample);
+    const file = path.join(root, 'state', 'projects.json');
+    const index = new ProjectIndex(file);
+    const projects = path.join(root, 'Learn to Code');
+    const [finished, hidden, deleted, ...others] = ['Finished', 'Hidden', 'Deleted', 'X', 'Y', 'Z', '1', '2', '3', '4', '5', '6'].map((name) => path.join(projects, name));
+    const progress = newProgress(lesson, true, 'p1', T);
+    /** Saves progress as the controller does. */
+    const save = (folder: string, at: Progress) => saveProgress(folder, lesson, at).then(() => index.upsert(indexEntry(folder, lesson, at)));
+    for (const folder of [finished, hidden, deleted]) await save(folder, progress);
+    for (const folder of others) await saveLessonFile(folder, lesson);
+
+    const home = index.list(projects); // finds the others, which takes a while
+    const { steps } = lesson.projects[0];
+    const done = { ...progress, projects: { p1: jumpTo(progress.projects.p1, steps, steps.length, T) } };
+    await Promise.all([save(finished, done), index.hide(hidden), rm(deleted, { recursive: true }).then(() => index.remove(deleted))]);
+    expect((await home).map((e) => e.path)).toEqual(expect.arrayContaining(others));
+    const after = new Map((await index.list(projects)).map((e) => [e.path, e]));
+    expect(after.get(finished)?.status).toBe('completed');
+    expect(after.get(hidden)?.hidden).toBe(true);
+    expect([...after.keys()].sort()).toEqual([finished, hidden, ...others].sort());
+  });
+
+  it('shows what was saved elsewhere: by another window, or on another PC that shares the folder', async () => {
+    const lesson = readLesson(sample);
+    const { steps } = lesson.projects[0];
+    const projects = path.join(root, 'Learn to Code');
+    const here = new ProjectIndex(path.join(root, 'here.json'));
+    const folder = await createFolder(projects, lesson.title);
+    const hidden = await createFolder(projects, 'Hidden');
+    /** Saves a lesson at a step, without telling the index. */
+    const save = async (at: string, index: number) => {
+      const progress = newProgress(lesson, true, 'p1', T);
+      progress.projects.p1 = jumpTo(progress.projects.p1, steps, index, T);
+      await saveProgress(at, lesson, progress);
+    };
+    const home = async () => (await here.list(projects)).filter((e) => !e.hidden).map((e) => [e.status, e.step, e.title]);
+    for (const f of [folder, hidden]) await save(f, 3);
+    expect(await home()).toHaveLength(2);
+    await here.hide(hidden);
+    expect(await home()).toEqual([['active', 3, lesson.title]]);
+    for (const f of [folder, hidden]) await save(f, steps.length);
+    expect(await home()).toEqual([['completed', steps.length, lesson.title]]);
+    await saveLessonFile(folder, { ...lesson, title: 'My list' });
+    expect(await home()).toEqual([['completed', steps.length, 'My list']]);
+  });
+
+  it('remembers lessons on a drive that isn’t there, without showing them', async () => {
+    const lesson = readLesson(sample);
+    const index = new ProjectIndex(path.join(root, 'projects.json'));
+    const drive = [...'QWXYZVUTS'].map((letter) => `${letter}:\\`).find((d) => !existsSync(d))!;
+    const stick = path.join(drive, 'Lessons', 'On a stick');
+    const gone = path.join(root, 'Gone');
+    for (const folder of [stick, gone]) await index.upsert(indexEntry(folder, lesson, undefined));
+    expect(await index.list(root)).toEqual([]);
+    expect(await index.find(stick)).toBeDefined();
+    expect(await index.find(gone)).toBeUndefined();
+  });
+
+  it('opens Home whatever is wrong with projects.json', async () => {
+    const lesson = readLesson(sample);
+    const folder = path.join(root, 'lessons', 'To-Do');
+    await saveLessonFile(folder, lesson);
+    const file = path.join(root, 'projects.json');
+    for (const broken of ['{"a":', '{}', 'null', JSON.stringify([null, 5, { path: folder }, { ...indexEntry(folder, lesson, undefined), lastOpenedAt: 5 }])]) {
+      await writeFile(file, broken);
+      expect((await new ProjectIndex(file).list(path.dirname(folder))).map((e) => e.path)).toEqual([folder]);
+    }
+    const unsaved = new ProjectIndex(path.join(file, 'projects.json')); // in a file, so it can't be saved, as on a full disk
+    expect((await unsaved.list(path.dirname(folder))).map((e) => e.path)).toEqual([folder]);
+  });
+
   it('drops a deleted folder from the index, unlike Remove from list', async () => {
     const lesson = readLesson(sample);
     const index = new ProjectIndex(path.join(root, 'state', 'projects.json'));
@@ -199,6 +389,25 @@ describe('the project index (projects.json)', () => {
     await index.remove(a.toUpperCase()); // paths compare the way Windows does
     expect(await index.find(a)).toBeUndefined();
     expect(await index.find(b)).toBeDefined();
+  });
+
+  it('stores a lesson’s languages, and reads them once for entries saved before version 9', async () => {
+    const lesson = readLesson(concepts);
+    const file = path.join(root, 'state', 'projects.json');
+    const index = new ProjectIndex(file);
+    const projects = path.join(root, 'Learn to Code');
+    const folder = await createFolder(projects, 'Flexbox');
+    await saveLessonFile(folder, lesson);
+    const entry = indexEntry(folder, lesson, newProgress(lesson, false, 'p1', T));
+    expect(entry.languages).toEqual(['css', 'html']);
+    const { languages: _languages, ...old } = entry;
+    const broken = await createFolder(projects, 'Broken');
+    await saveLessonFile(broken, { ...lesson, projects: [] });
+    await index.upsert(old);
+    await index.upsert({ ...old, path: broken });
+    expect((await index.list(projects)).map((e) => [path.basename(e.path), e.languages]).sort()).toEqual([['Broken', []], ['Flexbox', ['css', 'html']]]);
+    // They're in the index from then on.
+    expect(JSON.parse(await readFile(file, 'utf8')).every((e: { languages?: string[] }) => Array.isArray(e.languages))).toBe(true);
   });
 
   it('marks a lesson completed when every project is finished', () => {
@@ -260,6 +469,26 @@ describe('Delete and Start Over', () => {
     for (const upto of [0, 1]) await expect(writeCode(code, inCss, upto)).rejects.toThrow(/leads to another place/); // deleting it, and writing it
     expect(await readdir(outside)).toEqual(['style.css']);
     expect(await readFile(path.join(outside, 'style.css'), 'utf8')).toBe('mine');
+  });
+
+  it('can try again when Windows refuses one of the files', async () => {
+    const lesson = readLesson(sample);
+    const { steps } = lesson.projects[0];
+    const folder = await createFolder(root, lesson.title);
+    const progress = newProgress(lesson, true, 'p1', T);
+    progress.projects.p1 = jumpTo(progress.projects.p1, steps, steps.length, T);
+    await saveProgress(folder, lesson, progress);
+    let open = 'style.css';
+    const trash = async (target: string) => {
+      if (path.basename(target) === open) throw new Error('It’s open in another program.');
+      await rm(target, { recursive: true });
+    };
+    await expect(emptyFolder(folder, trash)).rejects.toThrow('open in another program');
+    await checkDeletable(folder, root);
+    expect(await new ProjectIndex(path.join(root, 'projects.json')).list(root)).toHaveLength(1);
+    open = '';
+    await emptyFolder(folder, trash);
+    expect(await readdir(folder)).toEqual([]);
   });
 
   it('empties a finished folder and restarts the lesson at step 1 in the same folder', async () => {
@@ -368,9 +597,9 @@ describe('Home cards', () => {
     }
     const skips = async () => Object.fromEntries((await index.list(projects)).map((e) => [path.basename(e.path), e.skipping]));
     expect(await skips()).toEqual({ 'With skips': true, Without: false });
-    // It's kept in the index from then on.
-    await rm(path.join(projects, 'With skips', '.learn-to-code', 'progress.json'));
-    expect(await skips()).toEqual({ 'With skips': true, Without: false });
+    // It's in the index from then on.
+    const saved = JSON.parse(await readFile(path.join(root, 'state', 'projects.json'), 'utf8'));
+    expect(saved.map((e: { skipping: boolean }) => e.skipping).sort()).toEqual([false, true]);
   });
 
   it('remember the generated name of a renamed lesson and of a copy', () => {

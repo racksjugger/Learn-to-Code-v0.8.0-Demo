@@ -33,6 +33,7 @@ export type LessonCard = {
   projectsTotal: number;
   skipping?: boolean; // started with Enable skipping; missing in index entries saved before version 6
   originalTitle?: string; // the generated name of a renamed lesson or a copy, which an emptied Rename brings back
+  languages?: string[]; // the main one first; missing in index entries saved before version 9
   lastOpenedAt: string;
   completedAt?: string;
   hasHtml: boolean;
@@ -51,8 +52,11 @@ export type SetupItem = {
   steps?: InstallStep[]; // what Install all runs for it; none when it can't
 };
 
-/** A step of Install all, run by resources/install.ps1. */
-export type InstallStep = 'claude' | 'claude-login' | 'uv' | 'agent-reach' | 'curl-cffi' | 'deno' | 'ffmpeg' | 'whisper' | 'whisper-model';
+/** A step of resources/install.ps1: Install all's, or a language for lessons. */
+export type InstallStep = 'claude' | 'claude-login' | 'uv' | 'agent-reach' | 'curl-cffi' | 'deno' | 'ffmpeg' | 'whisper' | 'whisper-model' | LanguageStep;
+
+/** The languages that Learn to Code can download for lessons. */
+export type LanguageStep = 'gcc' | 'bash' | 'java' | 'dotnet' | 'go' | 'php' | 'ruby' | 'lua' | 'rust' | 'kotlin' | 'r' | 'julia' | 'dart';
 
 /** Install all's progress for Home's Setup: the steps' names, how many are done, and why it stopped if it failed. */
 export type InstallState = { steps: string[]; done: number; running: boolean; error?: string };
@@ -63,6 +67,15 @@ export const NOT_READY = 'Necessary requirements not met to generate lesson';
 /** The required programs that are missing or not ready: building a lesson needs every one. */
 export function missingSetup(items: SetupItem[]): SetupItem[] {
   return items.filter((i) => i.required && !i.ok);
+}
+
+/** The themes to choose from, in the learnToCode.theme setting: Learn to Code's own ones, and the one VS Code has. */
+export const THEMES = { dark: 'Dark', light: 'Light', contrast: 'High contrast', vscode: 'Same as VS Code' };
+export type Theme = keyof typeof THEMES;
+
+/** Returns a theme, or Dark for anything that isn't one. */
+export function validTheme(value: unknown): Theme {
+  return Object.keys(THEMES).find((id): id is Theme => id === value) ?? 'dark';
 }
 
 export type HomeData = {
@@ -93,17 +106,20 @@ export type BuildStatus = {
   background?: boolean;
 };
 
-/** A popup button: `primary` is the main choice, `danger` marks one that deletes something (shown in red). */
-export type DialogChoice = { id: string; label: string; primary?: boolean; danger?: boolean };
+/** A popup button: `primary` is the main choice, `danger` marks one that does harm (shown in red), `minor` a smaller one. */
+export type DialogChoice = { id: string; label: string; primary?: boolean; danger?: boolean; minor?: boolean };
 /**
  * A popup inside the panel. `dismiss` is the answer used when it's closed without a choice.
- * `checkbox` adds one tick box above the buttons, sent back with the answer (Duplicate's Include my progress).
+ * `checkbox` adds one tick box above the buttons, sent back with the answer (Duplicate's Include my progress). `alert`
+ * makes it a big red warning; `note` is a last line above the buttons.
  */
 export type Dialog = {
   id: string;
   title: string;
+  alert?: boolean;
   body?: string;
   items?: { title: string; detail?: string }[];
+  note?: string;
   checkbox?: { label: string; checked: boolean };
   choices: DialogChoice[];
   details?: string;
@@ -126,6 +142,7 @@ export type ToWebview =
   | { type: 'dialog'; dialog: Dialog }
   | { type: 'closeDialog'; id: string }
   | { type: 'preview'; open: boolean } // the preview opened or closed
+  | { type: 'theme'; theme: Theme } // it was changed, here or in VS Code's settings
   | ({ type: 'answerChecked'; requestId: number } & AnswerVerdict);
 
 export type FromWebview =
@@ -133,6 +150,7 @@ export type FromWebview =
   | { type: 'home' }
   | { type: 'build'; url: string; options: BuildOptions }
   | { type: 'setOptions'; options: BuildOptions }
+  | { type: 'setTheme'; theme: Theme }
   | { type: 'checkModel'; model: string }
   | { type: 'useModel'; model: string }
   | { type: 'checkSetup' } // Home's Check again
@@ -141,7 +159,7 @@ export type FromWebview =
   | { type: 'openLessonFile' } // pick a lesson.json
   | { type: 'openVideoFile' }
   | { type: 'trySample'; sample?: 'concepts' } // the type-along sample, or the concept sample
-  | { type: 'continue'; path: string }
+  | { type: 'continue'; path: string; skipped?: boolean }
   | { type: 'repeat'; path: string }
   | { type: 'removeFromList'; path: string }
   | { type: 'delete'; path: string } // move the folder to the Recycle Bin
@@ -159,9 +177,11 @@ export type FromWebview =
   | { type: 'saveExit'; progress: Progress }
   | { type: 'showPreview' }
   | { type: 'closePreview' }
+  | { type: 'run' } // start the lesson's program in a terminal
   | { type: 'openVideo'; seconds: number }
   | { type: 'dialogAnswer'; id: string; choice: string; checked?: boolean }
-  | { type: 'checkAnswer'; requestId: number; stepId: number; answer: string }; // a short answer for Claude to check
+  | { type: 'checkAnswer'; requestId: number; stepId: number; answer: string } // a short answer for Claude to check
+  | { type: 'crashed'; details: string }; // a screen couldn't be drawn; for the output panel
 
 /** Formats seconds as m:ss (or h:mm:ss for long videos). */
 export function formatTime(seconds: number): string {
@@ -186,11 +206,22 @@ export function plural(n: number, one: string, many = `${one}s`): string {
   return `${n} ${n === 1 ? one : many}`;
 }
 
-/** Formats a token count compactly: 950, 12.3k, 1.2M. */
+/** Formats a token count compactly: 950, 9.4k, 184k, 1.2M. */
 export function formatTokens(n: number): string {
-  if (n < 1000) return String(Math.round(n));
-  if (n < 1_000_000) return `${(n / 1000).toFixed(n < 10_000 ? 1 : 0)}k`;
+  // The limits are where rounding would reach the next size, so 999,999 is 1.0M, not 1000k.
+  if (n < 999.5) return String(Math.round(n));
+  if (n < 9950) return `${(n / 1000).toFixed(1)}k`;
+  if (n < 999_500) return `${Math.round(n / 1000)}k`;
   return `${(n / 1_000_000).toFixed(1)}M`;
+}
+
+/** Says when a usage limit resets (epoch seconds): "at 3:40 AM", "Monday at 3:40 AM" on another day, or a date from a week on. */
+export function resetTime(epochSec: number, now = new Date()): string {
+  const d = new Date(epochSec * 1000);
+  const time = `at ${d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`;
+  if (d.toDateString() === now.toDateString()) return time;
+  const day = d.getTime() - now.getTime() < 6 * 86_400_000 ? d.toLocaleDateString([], { weekday: 'long' }) : d.toLocaleDateString([], { month: 'long', day: 'numeric' });
+  return `${day} ${time}`;
 }
 
 /** Says whether a lesson can link to its video on YouTube, and returns the video ID if so. */

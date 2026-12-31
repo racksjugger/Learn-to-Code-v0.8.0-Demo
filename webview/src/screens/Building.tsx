@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { formatDuration, formatTime, formatTokens, type BuildStatus } from '../../../shared/messages';
+import { formatDuration, formatTime, formatTokens, resetTime, type BuildStatus } from '../../../shared/messages';
 import { Progress } from '../Progress';
 import { send } from '../vscode';
 
@@ -106,13 +106,6 @@ export function Building({ status }: { status: BuildStatus }) {
       </div>
     </main>
   );
-}
-
-/** Formats a reset time (epoch seconds) like "3:40 AM", adding the day if it isn't today. */
-export function resetTime(epochSec: number): string {
-  const d = new Date(epochSec * 1000);
-  const time = d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
-  return d.toDateString() === new Date().toDateString() ? time : `${d.toLocaleDateString([], { weekday: 'short' })} ${time}`;
 }
 
 /** Returns the current time, updating every second. */

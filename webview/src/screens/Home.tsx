@@ -1,9 +1,10 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type MutableRefObject, type ReactNode } from 'react';
 import { version } from '../../../package.json';
-import { MAX_REQUEST, missingSetup, NOT_READY, type BuildOptions, type HomeData, type InstallState, type LessonCard, type SetupItem } from '../../../shared/messages';
+import { MAX_REQUEST, missingSetup, NOT_READY, plural, THEMES, type BuildOptions, type HomeData, type InstallState, type LessonCard, type SetupItem, type Theme } from '../../../shared/messages';
 import { parseVideoId } from '../../../shared/videoId';
+import { LanguageTags } from '../components/LanguageTags';
 import { Setup } from '../components/Setup';
-import { PAGE_SIZE, pageCount, parseMinimum, parsePage } from '../homeInput';
+import { lostFocus, moveFocus, PAGE_SIZE, pageCount, parseMinimum, parsePage } from '../homeInput';
 import { send } from '../vscode';
 
 const MODELS = [
@@ -13,19 +14,24 @@ const MODELS = [
 ];
 const MINIMUMS = [50, 60, 70, 80, 90];
 
-type Props = { data: HomeData; setup?: SetupItem[]; install?: InstallState; link?: { value: string }; scrollTo?: { value: 'continue' } };
+// typed: what's in the link box, kept by the app while another screen shows
+type Props = { data: HomeData; setup?: SetupItem[]; install?: InstallState; typed: MutableRefObject<string>; link?: { value: string }; scrollTo?: { value: 'continue' }; theme: Theme; onTheme(theme: Theme): void };
 
-/** Home: the link box, setup, build options, Continue Lesson and Completed Projects. */
-export function Home({ data, setup, install, link, scrollTo }: Props) {
-  const [url, setUrl] = useState(link?.value ?? '');
+/** Home: the theme, the link box, setup, build options, Continue Lesson and Completed Projects. */
+export function Home({ data, setup, install, typed, link, scrollTo, theme, onTheme }: Props) {
+  const [url, setUrl] = useState(typed.current);
+  typed.current = url;
   const [options, setOptions] = useState<BuildOptions>(data.options);
   const [flash, setFlash] = useState(false);
   const input = useRef<HTMLInputElement>(null);
   const continueHeading = useRef<HTMLHeadingElement>(null);
   // A link sent with Home fills the box (an empty one clears it, after "Type in New URL"), and the box gets focus.
+  // Later messages without a link, after a rename for example, leave the focus where it is.
+  const opened = useRef(false);
   useEffect(() => {
     if (link) setUrl(link.value);
-    input.current?.focus();
+    if (link || !opened.current) input.current?.focus();
+    opened.current = true;
   }, [link]);
   // The Open Lesson command opens Home scrolled to Continue Lesson.
   useEffect(() => {
@@ -57,23 +63,44 @@ export function Home({ data, setup, install, link, scrollTo }: Props) {
   function showContinue() {
     const heading = continueHeading.current;
     if (!heading) return;
-    heading.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    const still = document.body.classList.contains('vscode-reduce-motion');
+    heading.scrollIntoView({ behavior: still ? 'auto' : 'smooth', block: 'start' });
     heading.focus({ preventScroll: true });
     setFlash(true);
   }
 
+  /** Runs what starts a build, unless the minimum in its box can't be used: then it goes there, where a message says why. */
+  const build = (go: () => void) => {
+    const minimum = document.querySelector<HTMLInputElement>('#minimum');
+    if (!minimum || parseMinimum(minimum.value) !== undefined) return go();
+    minimum.closest('details')!.open = true;
+    minimum.focus();
+  };
+
   return (
     <main className="home narrow">
-      <h1>
-        Learn to Code! <span className="version">v{version}</span>
-      </h1>
+      <header className="home-top">
+        <h1>
+          Learn to Code! <span className="version">v{version}</span>
+        </h1>
+        <label className="theme">
+          Theme{' '}
+          <select value={theme} onChange={(e) => onTheme(e.target.value as Theme)}>
+            {Object.entries(THEMES).map(([id, label]) => (
+              <option key={id} value={id}>
+                {label}
+              </option>
+            ))}
+          </select>
+        </label>
+      </header>
       <p className="muted">Turn a coding tutorial video into a lesson you type along with.</p>
 
       <form
         className="url-row"
         onSubmit={(e) => {
           e.preventDefault();
-          if (videoId && !locked) send({ type: 'build', url, options });
+          if (videoId && !locked) build(() => send({ type: 'build', url, options }));
         }}
       >
         <input
@@ -100,7 +127,7 @@ export function Home({ data, setup, install, link, scrollTo }: Props) {
           Open Lesson
         </button>
         {' · '}
-        <button className="link" disabled={locked} onClick={() => send({ type: 'openVideoFile' })}>
+        <button className="link" disabled={locked} onClick={() => build(() => send({ type: 'openVideoFile' }))}>
           Open Video File
         </button>
       </p>
@@ -146,7 +173,7 @@ export function Home({ data, setup, install, link, scrollTo }: Props) {
             />
           )}
           <p className="muted small" aria-live="polite">
-            {data.checkedModels[options.model] ? `✓ Ready: ${data.checkedModels[options.model]}` : options.model ? 'Checked when you build.' : ''}
+            {data.checkedModels[options.model] ? `✓ Ready: ${data.checkedModels[options.model]}` : options.model ? 'Checked when you build.' : 'Type the model’s full name. While it’s empty, Opus is used.'}
           </p>
         </fieldset>
         <div className="field request-box">
@@ -224,6 +251,7 @@ function MinimumBox({ value, onChange }: { value: number | null; onChange(minimu
   const [bad, setBad] = useState(false);
   const box = useRef<HTMLDivElement>(null);
   const field = useRef<HTMLInputElement>(null);
+  const list = useRef<HTMLDivElement>(null);
   useEffect(() => setText(value === null ? '' : String(value)), [value]);
 
   /** Saves the typed value, or marks the box when it isn't a number from 1 to 100. */
@@ -244,6 +272,7 @@ function MinimumBox({ value, onChange }: { value: number | null; onChange(minimu
   };
   useEffect(() => {
     if (!open) return;
+    (list.current?.querySelector<HTMLElement>('.selected') ?? list.current?.querySelector<HTMLElement>('button'))?.focus();
     const away = (e: PointerEvent) => {
       if (box.current?.contains(e.target as Node)) return;
       setOpen(false);
@@ -300,7 +329,7 @@ function MinimumBox({ value, onChange }: { value: number | null; onChange(minimu
           ▾
         </button>
         {open && (
-          <div className="menu combo-list" role="listbox" aria-label="Minimum confidence">
+          <div className="menu combo-list" role="listbox" aria-label="Minimum confidence" ref={list} onKeyDown={moveFocus}>
             {[null, ...MINIMUMS].map((n) => (
               <button
                 key={n ?? 'off'}
@@ -319,7 +348,7 @@ function MinimumBox({ value, onChange }: { value: number | null; onChange(minimu
       </div>
       <p id="minimum-help" className={`muted small${bad ? ' bad' : ''}`} aria-live="polite">
         {bad
-          ? 'Enter a number from 1 to 100, or leave it empty for Off.'
+          ? 'Enter a whole number from 1 to 100, or leave it empty for Off.'
           : 'With a minimum, Learn to Code keeps improving the lesson until its score reaches it, or until you stop it.'}
       </p>
     </div>
@@ -343,6 +372,13 @@ function Paged({ cards, label, render }: { cards: LessonCard[]; label: string; r
 function Pager({ page, pages, label, onPage }: { page: number; pages: number; label: string; onPage(page: number): void }) {
   const [typed, setTyped] = useState(String(page + 1));
   useEffect(() => setTyped(String(page + 1)), [page]);
+  // On the first or last page the arrow that went there is turned off, and the focus would be lost.
+  const field = useRef<HTMLInputElement>(null);
+  const shown = useRef(page);
+  useEffect(() => {
+    if (shown.current !== page && lostFocus()) field.current?.focus();
+    shown.current = page;
+  }, [page]);
   /** Goes to the typed page, or puts the current page back if the text isn't a page. */
   const go = () => {
     const p = parsePage(typed, pages);
@@ -358,6 +394,7 @@ function Pager({ page, pages, label, onPage }: { page: number; pages: number; la
         ‹
       </button>
       <input
+        ref={field}
         className="page-box"
         type="text"
         inputMode="numeric"
@@ -405,7 +442,7 @@ function ContinueCard({ card }: { card: LessonCard }) {
   );
 }
 
-/** A card for a finished lesson: date, skipped steps, Open folder, Open in browser, Repeat, and the ⋯ menu. */
+/** A card for a finished lesson: date, skipped steps (with a way back to them), Open folder, Open in browser, Repeat, and the ⋯ menu. */
 function CompletedCard({ card }: { card: LessonCard }) {
   const [renaming, setRenaming] = useState(false);
   return (
@@ -414,7 +451,14 @@ function CompletedCard({ card }: { card: LessonCard }) {
         <CardTitle card={card} renaming={renaming} onRenamed={() => setRenaming(false)} />
         <span className="muted">
           Completed {relativeDay(card.completedAt ?? card.lastOpenedAt)}
-          {card.skipped > 0 && ` · ${card.skipped} step${card.skipped === 1 ? '' : 's'} skipped`}
+          {card.skipped > 0 && (
+            <>
+              {' · '}
+              <button className="link" title="Go back to the first step you skipped" onClick={() => send({ type: 'continue', path: card.path, skipped: true })}>
+                {plural(card.skipped, 'step')} skipped
+              </button>
+            </>
+          )}
         </span>
       </div>
       <div className="card-actions">
@@ -450,14 +494,15 @@ function SampleLinks() {
   );
 }
 
-/** A card's title with its tag, Type-Along (purple) or Concepts (blue); a text box while renaming. */
+/** A card's title with its tags: Type-Along (purple) or Concepts (blue), then its languages; a text box while renaming. */
 function CardTitle({ card, renaming, onRenamed }: { card: LessonCard; renaming: boolean; onRenamed(): void }) {
   if (renaming) return <RenameBox card={card} onDone={onRenamed} />;
   const concepts = card.kind === 'concepts';
   return (
     <strong>
-      {card.title}
+      <span className="card-title">{card.title}</span>
       <span className={`kind-tag ${concepts ? 'concepts' : 'type-along'}`}>{concepts ? 'Concepts' : 'Type-Along'}</span>
+      <LanguageTags languages={card.languages ?? []} />
     </strong>
   );
 }
@@ -474,7 +519,7 @@ function RenameBox({ card, onDone }: { card: LessonCard; onDone(): void }) {
     if (finished.current) return;
     finished.current = true;
     const title = text.replace(/\s+/g, ' ').trim();
-    if (save && title !== card.title) send({ type: 'rename', path: card.path, title });
+    if (save && title !== card.title.replace(/\s+/g, ' ').trim()) send({ type: 'rename', path: card.path, title });
     onDone();
   };
   return (
@@ -494,6 +539,7 @@ function RenameBox({ card, onDone }: { card: LessonCard; onDone(): void }) {
         if (e.key === 'Enter' || e.key === 'Escape') {
           e.preventDefault();
           finish(e.key === 'Enter');
+          e.currentTarget.closest('.card')?.querySelector<HTMLElement>('.menu-wrap > button')?.focus();
         }
       }}
     />
@@ -502,15 +548,19 @@ function RenameBox({ card, onDone }: { card: LessonCard; onDone(): void }) {
 
 /**
  * The ⋯ menu on a lesson card: Duplicate, Remove from list, Rename and Show folder, then Delete
- * in red at the bottom. Closes on Escape or a click outside it.
+ * in red at the bottom. The arrow keys move through it; Escape, a click outside it or leaving it closes it.
  */
 function CardMenu({ card, onRename }: { card: LessonCard; onRename(): void }) {
   const [open, setOpen] = useState(false);
   const box = useRef<HTMLDivElement>(null);
+  const more = useRef<HTMLButtonElement>(null);
+  const menu = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!open) return;
+    menu.current!.scrollIntoView({ block: 'nearest' }); // the last card's is below the page's end
+    menu.current!.querySelector('button')!.focus({ preventScroll: true });
     const away = (e: PointerEvent) => !box.current?.contains(e.target as Node) && setOpen(false);
-    const escape = (e: KeyboardEvent) => e.key === 'Escape' && setOpen(false);
+    const escape = (e: KeyboardEvent) => e.key === 'Escape' && close();
     document.addEventListener('pointerdown', away);
     document.addEventListener('keydown', escape);
     return () => {
@@ -518,18 +568,23 @@ function CardMenu({ card, onRename }: { card: LessonCard; onRename(): void }) {
       document.removeEventListener('keydown', escape);
     };
   }, [open]);
+  /** Closes the menu and gives the focus back to its button. */
+  const close = () => {
+    setOpen(false);
+    more.current?.focus();
+  };
   /** Closes the menu and sends the chosen action. */
   const choose = (type: 'duplicate' | 'removeFromList' | 'showFolder' | 'delete') => {
-    setOpen(false);
+    close();
     send({ type, path: card.path });
   };
   return (
-    <div className="menu-wrap" ref={box}>
-      <button className="secondary icon" aria-label={`More actions for ${card.title}`} aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)}>
+    <div className="menu-wrap" ref={box} onBlur={(e) => e.relatedTarget && !box.current?.contains(e.relatedTarget as Node) && setOpen(false)}>
+      <button ref={more} className="secondary icon" aria-label={`More actions for ${card.title}`} aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)}>
         ⋯
       </button>
       {open && (
-        <div className="menu" role="menu">
+        <div className="menu" role="menu" ref={menu} onKeyDown={moveFocus}>
           <button role="menuitem" className="link" onClick={() => choose('duplicate')}>
             Duplicate
           </button>
@@ -563,7 +618,7 @@ function CardMenu({ card, onRename }: { card: LessonCard; onRename(): void }) {
 export function relativeDay(iso: string): string {
   const then = new Date(iso);
   if (Number.isNaN(then.getTime()) || then.getTime() === 0) return 'a while ago';
-  const days = Math.floor((new Date().setHours(0, 0, 0, 0) - new Date(then).setHours(0, 0, 0, 0)) / 86_400_000);
+  const days = Math.round((new Date().setHours(0, 0, 0, 0) - new Date(then).setHours(0, 0, 0, 0)) / 86_400_000);
   if (days <= 0) return 'today';
   if (days === 1) return 'yesterday';
   if (days < 7) return `${days} days ago`;

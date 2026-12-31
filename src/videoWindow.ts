@@ -49,9 +49,14 @@ export class VideoWindow {
     return error ? undefined : (width ?? 0);
   }
 
-  /** Starts the script and listens to it. */
+  /** Starts the script and listens to it; undefined if it can't be started. */
   private begin(): ChildProcess | undefined {
-    const script = this.start();
+    let script: ChildProcess | undefined;
+    try {
+      script = this.start();
+    } catch (e) {
+      this.log(`Video window: couldn’t start PowerShell (${(e as Error).message}).`); // a rule on this computer can forbid it
+    }
     if (!script) return undefined;
     /** Forgets the script, so the next link starts it again. */
     const end = (why: string) => {
@@ -61,7 +66,12 @@ export class VideoWindow {
     };
     createInterface({ input: script.stdout! }).on('line', (line) => {
       if (!line.startsWith('{')) return;
-      const said = JSON.parse(line) as Answer;
+      let said: Answer;
+      try {
+        said = JSON.parse(line);
+      } catch {
+        return; // the script was ended in the middle of an answer
+      }
       if (!said.closed) return this.answer?.(said);
       end('it was just closed');
       this.onClosed(!!said.restored);

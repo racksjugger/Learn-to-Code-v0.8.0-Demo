@@ -48,26 +48,53 @@ export function plainText(lines: TimedLine[]): string {
   return lines.map((l) => l.text).join('\n');
 }
 
+/** True when next to nothing is said: too little to build a lesson from. */
+export function isQuiet(lines: TimedLine[]): boolean {
+  return plainText(lines).trim().length < 300;
+}
+
+/** Returns the words to work from: Whisper's, unless it heard next to nothing and the captions say more. */
+export function bestLines(speech: TimedLine[], captions: TimedLine[]): TimedLine[] {
+  return isQuiet(speech) && plainText(captions).length > plainText(speech).length ? captions : speech;
+}
+
 /** Lowercases text to single-spaced words, for matching quotes loosely. */
 function words(text: string): string[] {
   return text.toLowerCase().replace(/['’]/g, '').replace(/[^a-z0-9]+/g, ' ').trim().split(' ').filter(Boolean);
 }
 
+type Words = { all: string[]; line: number[]; at: Map<string, number[]> }; // line: the one each word is in; at: where each word occurs
+const known = new WeakMap<TimedLine[], Words>();
+
+/** Splits a transcript into its words, only once: every quote of a lesson is looked up in it, and a course can last for hours. */
+function transcriptWords(lines: TimedLine[]): Words {
+  let found = known.get(lines);
+  if (found) return found;
+  known.set(lines, (found = { all: [], line: [], at: new Map() }));
+  for (const [i, { text }] of lines.entries()) {
+    for (const word of words(text)) {
+      const places = found.at.get(word);
+      if (places) places.push(found.all.length);
+      else found.at.set(word, [found.all.length]);
+      found.all.push(word);
+      found.line.push(i);
+    }
+  }
+  return found;
+}
+
 /**
  * Finds where a short quote from the transcript starts, returning that line's time, or undefined. Matches on the
- * quote's first few words, ignoring case, punctuation and line breaks, so Claude's quote needn't be exact.
+ * quote's first few words, ignoring case, punctuation and line breaks, so Claude's quote needn't be exact. When they're
+ * said more than once, the time closest to `near` counts, or else the first one.
  */
-export function findQuoteTime(lines: TimedLine[], quote: string): number | undefined {
+export function findQuoteTime(lines: TimedLine[], quote: string, near = 0): number | undefined {
   const want = words(quote).slice(0, 6);
   if (want.length < 2) return undefined;
-  const all: { word: string; line: number }[] = [];
-  lines.forEach((l, i) => words(l.text).forEach((word) => all.push({ word, line: i })));
+  const { all, line, at } = transcriptWords(lines);
   for (let n = want.length; n >= Math.min(3, want.length); n--) {
-    for (let i = 0; i + n <= all.length; i++) {
-      let ok = true;
-      for (let k = 0; k < n && ok; k++) ok = all[i + k].word === want[k];
-      if (ok) return lines[all[i].line].t;
-    }
+    const times = (at.get(want[0]) ?? []).filter((i) => want.slice(0, n).every((word, k) => all[i + k] === word)).map((i) => lines[line[i]].t);
+    if (times.length) return times.reduce((best, t) => (Math.abs(t - near) < Math.abs(best - near) ? t : best));
   }
   return undefined;
 }
@@ -81,9 +108,7 @@ export function quoteFound(lines: TimedLine[], quote: string): boolean {
   const want = words(quote);
   if (want.length < 3) return false;
   const need = Math.min(6, want.length);
-  const all = lines.flatMap((l) => words(l.text));
-  const at = new Map<string, number[]>(); // where each word occurs in the transcript
-  all.forEach((w, i) => at.set(w, [...(at.get(w) ?? []), i]));
+  const { all, at } = transcriptWords(lines);
   for (let q = 0; q + need <= want.length; q++) {
     for (const start of at.get(want[q]) ?? []) {
       let n = 1;

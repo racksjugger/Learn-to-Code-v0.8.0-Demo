@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import * as vscode from 'vscode';
-import type { FromWebview, ToWebview } from '../shared/messages';
+import type { FromWebview, Theme, ToWebview } from '../shared/messages';
 
 type Handlers = { onMessage: (m: FromWebview) => void; onDispose: () => void };
 
@@ -10,8 +10,8 @@ export class LessonPanel {
   private ready = false;
   private queue: ToWebview[] = [];
 
-  /** Shows the panel, creating it if needed, and routes its messages to `handlers`. */
-  static show(extensionUri: vscode.Uri, handlers: Handlers): LessonPanel {
+  /** Shows the panel, creating it (in `theme`) if needed, and routes its messages to `handlers`. */
+  static show(extensionUri: vscode.Uri, theme: Theme, handlers: Handlers): LessonPanel {
     if (LessonPanel.current) {
       LessonPanel.current.handlers = handlers;
       LessonPanel.current.panel.reveal();
@@ -22,7 +22,8 @@ export class LessonPanel {
       retainContextWhenHidden: true, // keeps the learner's typing when they switch tabs
       localResourceRoots: [vscode.Uri.joinPath(extensionUri, 'media')],
     });
-    LessonPanel.current = new LessonPanel(panel, extensionUri, handlers);
+    panel.iconPath = vscode.Uri.joinPath(extensionUri, 'resources', 'icon.png');
+    LessonPanel.current = new LessonPanel(panel, extensionUri, theme, handlers);
     return LessonPanel.current;
   }
 
@@ -35,24 +36,22 @@ export class LessonPanel {
   private constructor(
     private readonly panel: vscode.WebviewPanel,
     extensionUri: vscode.Uri,
+    theme: Theme,
     private handlers: Handlers,
   ) {
-    panel.webview.html = webviewHtml(panel.webview, extensionUri);
+    panel.webview.html = webviewHtml(panel.webview, extensionUri, theme);
+    // "ready" comes again when the webview is loaded again (Reload Webviews, or the tab moved to another window).
     panel.webview.onDidReceiveMessage((m: FromWebview) => {
-      if (m?.type !== 'ready') return this.handlers.onMessage(m);
-      this.ready = true;
+      if (m?.type === 'ready') {
+        this.ready = true;
+        for (const queued of this.queue.splice(0)) void panel.webview.postMessage(queued);
+      }
       this.handlers.onMessage(m);
-      for (const queued of this.queue.splice(0)) void panel.webview.postMessage(queued);
     });
     panel.onDidDispose(() => {
       LessonPanel.current = undefined;
       this.handlers.onDispose();
     });
-  }
-
-  /** True once the webview has loaded and asked for its first screen. */
-  get loaded(): boolean {
-    return this.ready;
   }
 
   /** Sends a message to the webview, queuing it until the webview has loaded. */
@@ -68,7 +67,7 @@ export class LessonPanel {
 }
 
 /** Builds the webview page with a strict Content Security Policy and a fresh nonce. */
-function webviewHtml(webview: vscode.Webview, extensionUri: vscode.Uri): string {
+function webviewHtml(webview: vscode.Webview, extensionUri: vscode.Uri, theme: Theme): string {
   const nonce = randomBytes(16).toString('hex');
   const media = (file: string) => webview.asWebviewUri(vscode.Uri.joinPath(extensionUri, 'media', file));
   const csp = [
@@ -79,7 +78,7 @@ function webviewHtml(webview: vscode.Webview, extensionUri: vscode.Uri): string 
     `script-src 'nonce-${nonce}'`,
   ].join('; ');
   return `<!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="${theme}">
 <head>
   <meta charset="UTF-8">
   <meta http-equiv="Content-Security-Policy" content="${csp}">

@@ -1,6 +1,7 @@
 // Concept lessons without Claude: turning Claude's questions into lesson questions, the
 // rules of the question checks, and ordering the lesson topic by topic. The Claude calls are in concepts.ts.
 import { answerMatches, normalizeText } from '../../shared/answers';
+import { languageId } from '../../shared/languages';
 import type { Question, ShortQuestion, Step } from '../../shared/lesson';
 import type { QuestionOut } from '../claude/prompts';
 
@@ -20,7 +21,7 @@ export function questionProblems(d: Draft, solved: Solved | undefined, quoteOk: 
   else if (q.kind === 'choice' && solved.choice - 1 !== q.answer) {
     const picked = q.options[solved.choice - 1]?.text;
     problems.push({ kind: 'answer', text: `A second person, answering without the key, picked ${picked ? `“${picked}”` : 'no valid option'} instead of “${q.options[q.answer].text}”.` });
-  } else if (q.kind === 'short' && !answerMatches(solved.answer, q, q.language ?? 'javascript')) {
+  } else if (q.kind === 'short' && !answerMatches(solved.answer, q, q.language ?? '')) {
     problems.push({ kind: 'answer', text: `A second person, answering without the key, answered “${solved.answer}”, which isn’t an accepted answer.` });
   }
   if (q.kind === 'short' && givesAway(q)) problems.push({ kind: 'giveaway', text: 'The answer appears in the question itself.' });
@@ -34,9 +35,10 @@ export function isSerious(p: Problem): boolean {
 
 /** Returns true if one of a short answer's accepted answers appears, as whole words, in its question's text. */
 export function givesAway(q: Pick<ShortQuestion, 'prompt' | 'accepted'>): boolean {
-  const prompt = ` ${normalizeText(q.prompt).replace(/[^a-z0-9$_#.:()-]+/g, ' ')} `;
+  const words = (text: string) => normalizeText(text).replace(/[^\p{L}\p{M}\p{N}$_#.:()-]+/gu, ' ').trim(); // in any alphabet: a lesson request can ask for one
+  const prompt = ` ${words(q.prompt)} `;
   return q.accepted.some((a) => {
-    const answer = normalizeText(a.replace(/;+\s*$/, '')).replace(/[^a-z0-9$_#.:()-]+/g, ' ').trim();
+    const answer = words(a.replace(/;+\s*$/, ''));
     return answer.length >= 2 && prompt.includes(` ${answer} `);
   });
 }
@@ -50,12 +52,13 @@ export type PlannedTopic = { id: number; title: string; learn: string; note?: st
 export function toQuestion(q: QuestionOut): { question: Question } | { problem: string } {
   const prompt = q.prompt.trim();
   if (!prompt) return { problem: 'it has no question' };
-  const base = { prompt, hint: q.hint.trim(), language: q.language, ...(q.code.trim() ? { code: q.code.replace(/\s+$/, '') } : {}) };
+  const language = languageId(q.language);
+  const base = { prompt, hint: q.hint.trim(), ...(language ? { language } : {}), ...(q.code.trim() ? { code: q.code.replace(/\s+$/, '') } : {}) };
   if (q.kind === 'choice') {
     const options = q.options.map((o) => ({ text: o.text.trim(), why: o.why.trim() }));
     if (options.length < 2 || options.length > 6) return { problem: `it has ${options.length} options` };
     if (options.some((o) => !o.text)) return { problem: 'it has an empty option' };
-    if (new Set(options.map((o) => o.text.toLowerCase())).size < options.length) return { problem: 'it repeats an option' };
+    if (new Set(options.map((o) => o.text)).size < options.length) return { problem: 'it repeats an option' }; // name and Name are different options
     if (!Number.isInteger(q.answer) || q.answer < 0 || q.answer >= options.length) return { problem: 'its answer isn’t one of its options' };
     return { question: { kind: 'choice', ...base, options, answer: q.answer } };
   }

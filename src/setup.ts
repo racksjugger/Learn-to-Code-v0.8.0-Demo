@@ -7,7 +7,7 @@ import { AGENT_REACH_WHEEL, WHISPER_MODEL, WHISPER_ZIP } from './install';
 import { findFfmpeg } from './media/ffmpeg';
 import { findWhisperCli, findWhisperModel } from './media/whisper';
 import type { Tools } from './pipeline/evidence';
-import { run, which, type ProcResult } from './proc';
+import { CancelledError, run, which, type ProcResult } from './proc';
 import { findYtDlp } from './sources/youtube';
 
 const TIMEOUT = 15_000;
@@ -18,7 +18,7 @@ function steps(...names: InstallStep[]): { steps?: InstallStep[] } {
 }
 
 /** Checks every program that building a lesson uses; nothing here goes to YouTube or uses Claude. */
-export async function checkSetup(tools: Omit<Tools, 'ytDlpConfigDir'>): Promise<SetupItem[]> {
+export async function checkSetup(tools: Omit<Tools, 'ytDlpConfigDir' | 'languagePaths' | 'resources'>): Promise<SetupItem[]> {
   const ytDlp = findYtDlp(tools.ytDlpPath);
   const [claude, runtime, whisper] = await Promise.all([claudeItem(tools.claudePath), hasJsRuntime(), whisperItem(tools)]);
   const items: SetupItem[] = [claude];
@@ -115,12 +115,18 @@ export function whisperStatus(installed: boolean, res: ProcResult | undefined): 
 async function claudeItem(setting: string): Promise<SetupItem> {
   const item = { id: 'claude', name: 'Claude Code', use: 'writes the lessons; needs a Claude subscription', required: true };
   const program = findClaude(setting);
-  if (!exists(program)) {
+  // On Windows, a plain name means that it isn't there: the PATH can still have npm's claude.cmd without its program.
+  if (!exists(program) || (process.platform === 'win32' && !/[\\/]/.test(program))) {
     return { ...item, ok: false, commands: ['irm https://claude.ai/install.ps1 | iex', 'claude'], note: 'The second command logs you in.', ...steps('claude', 'claude-login') };
   }
   // Its answer includes the account's email address, so it's never logged.
-  const res = await run(program, ['auth', 'status'], { notFound: '', signal: AbortSignal.timeout(TIMEOUT) }).catch(() => undefined);
-  if (res && loggedOut(res.stdout)) return { ...item, ok: false, commands: ['claude auth login'], note: 'It’s installed, but not logged in.', ...steps('claude-login') };
+  const res = await run(program, ['auth', 'status'], { notFound: '', signal: AbortSignal.timeout(TIMEOUT) }).catch((e: Error) => e);
+  if (res instanceof Error) {
+    if (res instanceof CancelledError) return { ...item, ok: true, commands: [] }; // a slow PC: building says more
+    const own = /[\\/]/.test(setting); // Install all's would not be used while the setting names another
+    return { ...item, ok: false, commands: ['irm https://claude.ai/install.ps1 | iex'], note: `It’s installed, but didn’t start: ${program}. Delete that file and install Claude Code again${own ? ', and remove its path from the settings' : ''}.`, ...(own ? {} : steps('claude', 'claude-login')) };
+  }
+  if (loggedOut(res.stdout)) return { ...item, ok: false, commands: ['claude auth login'], note: 'It’s installed, but not logged in.', ...steps('claude-login') };
   return { ...item, ok: true, commands: [] };
 }
 

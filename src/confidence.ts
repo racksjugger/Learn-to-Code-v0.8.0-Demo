@@ -1,7 +1,7 @@
 // Confidence v2: how well the lesson matches the code shown in the video. Measured line by line
 // against the code read off the screen; lines never shown get an estimate (the share of code names said aloud, over the
 // whole project). Claude's self-rating isn't used.
-import type { Confidence, Step } from '../shared/lesson';
+import type { Confidence, Language, Step } from '../shared/lesson';
 import { lineOwners } from '../shared/replay';
 import type { ProjectFile } from './pipeline/steps';
 
@@ -13,6 +13,19 @@ const UNSPOKEN = new Set(
   src script type text px rem vh vw deg`.split(/\s+/),
 );
 
+// The same for the other languages: their keywords, and names that are said in other words ("print line", "see out").
+const KEYWORDS = new Set(
+  `abstract and args argc argv as assert auto begin bool boolean break byte case catch char chr cin class cmath const constexpr continue cout
+  cstdio cstdlib cstring data def default defer del deriving do done double elif else elseif elsif end endif endl enum esac except extends extern
+  false final finally float fmt fn for foreach from fun func function global goto guard header if ifdef ifndef impl implements import in include
+  init inline instance int integer interface internal iostream is java javax lambda lang let local long loop main match maybe mod module mut
+  namespace new nil none not null nullptr nullable object of operator or override package param params pass printf println private proc program
+  protected pub public putstrln raise readonly rec ref repeat require rescue return scanf sealed self short signed sizeof sprintf static std
+  stdin stdio stdlib stdout str string struct sub super switch template then this throw throws trait true try type typedef typename union unless
+  unsafe unsigned until use using util val var varchar vec virtual void when where while with writeln xor yield`.split(/\s+/),
+);
+const WEB = new Set<Language>(['html', 'css', 'javascript']);
+
 /** Splits a code name like getElementById, innerHTML or background-color into lowercase words. */
 export function identifierWords(name: string): string[] {
   return name
@@ -22,13 +35,14 @@ export function identifierWords(name: string): string[] {
 }
 
 /** Lists the distinct names in a snippet (identifiers, tags, attributes, CSS properties) worth looking for in speech. */
-export function codeNames(code: string): string[] {
+export function codeNames(code: string, language: Language = 'javascript'): string[] {
   const names = new Set<string>();
+  const unspoken = WEB.has(language) ? UNSPOKEN : KEYWORDS;
   for (const m of code.matchAll(/[A-Za-z_$][\w$-]*/g)) {
     const name = m[0].replace(/-+$/, '');
     if (name.length < 3 || (/\d/.test(name) && /^[0-9a-f]+$/i.test(name))) continue; // too short, or a hex color
     const words = identifierWords(name).filter((w) => !/^\d+$/.test(w));
-    if (words.length && !words.every((w) => UNSPOKEN.has(w))) names.add(name); // skips device-width, UTF-8…
+    if (words.length && !words.every((w) => unspoken.has(w))) names.add(name); // skips device-width, UTF-8…
   }
   return [...names];
 }
@@ -42,13 +56,6 @@ export function spokenText(transcript: string): string {
 export function isSaid(name: string, spoken: string): boolean {
   const words = identifierWords(name);
   return spoken.includes(` ${words.join(' ')} `) || spoken.includes(` ${words.join('')} `);
-}
-
-/** Fraction (0–1) of a snippet's names that are said in the spoken text, or null if the snippet has no names. */
-export function transcriptCoverage(code: string, spoken: string): number | null {
-  const names = codeNames(code);
-  if (!names.length) return null;
-  return names.filter((name) => isSaid(name, spoken)).length / names.length;
 }
 
 /** Normalizes a line for comparison: trims, drops spaces next to punctuation, treats ' and " alike, drops trailing ;. */
@@ -110,17 +117,37 @@ export function buildScreenIndex(frames: { file: string; code: string }[]): Scre
 
 export type LineCheck = { status: 'matched' | 'differs' | 'unseen' | 'skip'; screen?: string };
 
+const NAME = /[A-Za-z_$][\w$]*/g;
+
+/**
+ * Maps names that the lesson made longer (helloArrow, hello2) to the video's own (hello). A video can rewrite a function
+ * under the same name, but a program that keeps both versions can't. Only names that aren't on the screen count, and
+ * only when the lesson uses the video's name too.
+ */
+export function videoNames(files: ProjectFile[], index: ScreenIndex): Map<string, string> {
+  const onScreen = new Set([...index.all.values()].join('\n').match(NAME));
+  const own = [...new Set(files.flatMap((f) => f.lines).join('\n').match(NAME))];
+  const shared = own.filter((n) => onScreen.has(n)).sort((a, b) => b.length - a.length);
+  const out = new Map<string, string>();
+  for (const name of own) {
+    const base = onScreen.has(name) ? undefined : shared.find((n) => name.startsWith(n) && /^[A-Z_\d]/.test(name.slice(n.length)));
+    if (base) out.set(name, base);
+  }
+  return out;
+}
+
 /**
  * Classifies each line of a lesson file against the screen: matched (seen as-is, or as the visible start of a line
  * cut off at the edge), differs (a very similar line was seen, so this one is probably wrong), unseen, or skip (trivial).
+ * `renamed` has the names that count as the video's own (videoNames).
  */
-export function matchLines(file: ProjectFile, index: ScreenIndex): LineCheck[] {
+export function matchLines(file: ProjectFile, index: ScreenIndex, renamed = new Map<string, string>()): LineCheck[] {
   const own = index.files.get(fileKey(file.path)) ?? [];
   const pool = own.length ? [...own, ...(index.files.get('') ?? [])] : [...index.files.values()].flat();
   return file.lines.map((line) => {
     const norm = normLine(line);
     if (!norm || isTrivialLine(norm)) return { status: 'skip' };
-    if (index.all.has(norm)) return { status: 'matched' };
+    if (index.all.has(norm) || index.all.has(norm.replace(NAME, (n) => renamed.get(n) ?? n))) return { status: 'matched' };
     const mine = bigrams(norm);
     const size = Math.max(0, norm.length - 1);
     let best = 0;
@@ -146,11 +173,12 @@ export type Scored = { confidence: Confidence; steps: Step[]; differences: Diffe
 /**
  * Scores a project. With screen code: (matched + estimate × unseen) ÷ all lines, where lines that
  * differ count as wrong. Without: the estimate alone. Either way capped at 50 if the code checks fail. Steps with
- * lines that differ get `differs` notes for the ⚠ marker.
+ * lines that differ get `differs` notes for the ⚠ marker. `unchecked` lists the languages whose code wasn't checked.
  */
-export function scoreProject(input: { files: ProjectFile[]; steps: Step[]; screen?: ScreenIndex; spoken: string; checksPassed: boolean }): Scored {
-  const { files, steps, screen, spoken, checksPassed } = input;
-  const names = codeNames(files.map((f) => f.lines.join('\n')).join('\n'));
+export function scoreProject(input: { files: ProjectFile[]; steps: Step[]; screen?: ScreenIndex; spoken: string; checksPassed: boolean; unchecked?: Language[] }): Scored {
+  const { files, steps, screen, spoken, checksPassed, unchecked } = input;
+  const renamed = screen ? videoNames(files, screen) : new Map<string, string>();
+  const names = [...new Set(files.flatMap((f) => codeNames(f.lines.join('\n'), f.language)))].filter((n) => !renamed.has(n));
   const said = names.filter((n) => isSaid(n, spoken));
   const captionNames = names.length ? (said.length / names.length) * 100 : 50;
   const estimate = checksPassed ? captionNames : Math.min(captionNames, 50);
@@ -163,7 +191,7 @@ export function scoreProject(input: { files: ProjectFile[]; steps: Step[]; scree
   if (screen?.all.size) {
     const owners = lineOwners(steps);
     for (const file of files) {
-      matchLines(file, screen).forEach((check, i) => {
+      matchLines(file, screen, renamed).forEach((check, i) => {
         if (check.status === 'skip') return;
         lines[check.status]++;
         if (check.status !== 'differs') return;
@@ -182,7 +210,7 @@ export function scoreProject(input: { files: ProjectFile[]; steps: Step[]; scree
   let overall = measured ? ((lines.matched + (estimate / 100) * lines.unseen) / total) * 100 : estimate;
   if (!checksPassed) overall = Math.min(overall, 50);
   return {
-    confidence: { overall: clamp(overall), method: measured ? 'screen' : 'estimate', lines, captionNames: Math.round(captionNames), checksPassed },
+    confidence: { overall: clamp(overall), method: measured ? 'screen' : 'estimate', lines, captionNames: Math.round(captionNames), checksPassed, ...(unchecked?.length ? { unchecked } : {}) },
     steps: steps.map((s) => (notes.has(s.id) ? { ...s, differs: notes.get(s.id)!.slice(0, 3) } : s)),
     differences,
     unsaid,

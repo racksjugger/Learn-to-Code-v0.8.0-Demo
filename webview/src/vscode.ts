@@ -1,6 +1,7 @@
 import { answerMatches } from '../../shared/answers';
 import type { ShortQuestion, Language } from '../../shared/lesson';
 import type { AnswerVerdict, FromWebview, ToWebview } from '../../shared/messages';
+import { onePressEach } from './presses';
 
 declare function acquireVsCodeApi(): { postMessage(message: unknown): void };
 
@@ -33,6 +34,8 @@ export function checkAnswer(stepId: number, answer: string, question: ShortQuest
     send({ type: 'checkAnswer', requestId, stepId, answer });
   });
 }
+
+onePressEach(window);
 
 window.addEventListener('message', ({ data }: MessageEvent<ToWebview>) => {
   if (data?.type !== 'answerChecked') return;

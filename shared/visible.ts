@@ -3,9 +3,9 @@ import type { Language, Step } from './lesson';
 import { isCodeStep, replay } from './replay';
 
 // Elements that show up on the page even without text inside them.
-const VISIBLE_TAGS = /<(img|button|canvas|svg|video|iframe|textarea|select|hr|progress|meter|input(?![^>]*\btype\s*=\s*["']?hidden))\b/i;
-// A line of JavaScript that prints to the console, and isn't commented out.
-const PRINTS = /^(?!\s*\/\/).*\bconsole\s*\.\s*(log|info|debug|warn|error|table|dir)\s*\(/m;
+const VISIBLE_TAGS = /<(img|button|canvas|svg|video|iframe|textarea|select|hr|progress|meter|audio(?=[^<>]*\bcontrols\b)|input(?![^<>]*\btype\s*=\s*["']?hidden))\b/i;
+// A line of JavaScript that prints to the console or the page, or puts something on the page, and isn't commented out.
+const PRINTS = /^(?![^\S\n]*\/\/).*(\bconsole\s*\.\s*(log|info|debug|warn|error|table|dir|dirxml|count|group|groupCollapsed|timeLog|timeEnd|trace)\s*\(|\balert\s*\(|\bdocument\s*\.\s*write(ln)?\s*\(|\bdocument\s*\.\s*body\s*\.\s*(append|appendChild|prepend)\s*\(|\.\s*(innerHTML|innerText|textContent)\s*\+?=(?![=>]))/m;
 
 /** Returns the main HTML file of a project: index.html if there is one, else the first HTML file. */
 export function mainHtmlFile(files: { path: string }[]): string | undefined {
@@ -21,16 +21,16 @@ export function pageShowsSomething(html: string): boolean {
     .replace(/<(script|style|template|noscript|title)\b[\s\S]*?(<\/\1\s*>|$)/gi, '');
   if (VISIBLE_TAGS.test(body)) return true;
   const text = body
-    .replace(/<[^>]*>/g, ' ')
-    .replace(/<[^>]*$/, ' ') // a tag that's still being typed
+    .replace(/<[^>]*(>|$)/g, ' ') // also a tag that's still being typed
     .replace(/&nbsp;|&#160;/gi, ' ');
   return /\S/.test(text);
 }
 
-/** Returns true if a page has a script, its own or a file it loads, that prints to the console (the preview shows that too). */
+/** Returns true if a page has a script, its own or a file it loads, that prints something (the preview shows the console too) or fills the page. */
 export function pagePrints(page: string, files: Map<string, string[]>): boolean {
   const html = (files.get(page) ?? []).join('\n').replace(/<!--[\s\S]*?(-->|$)/g, '');
-  return [...html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi)].some(([, attributes, inline]) => {
+  return [...html.matchAll(/<script\b([^<>]*)>([\s\S]*?)(<\/script\s*>|$)/gi)].some(([, attributes, inline, end]) => {
+    if (!end) return false; // still being typed
     const src = /\bsrc\s*=\s*["']?([^"'\s>]+)/i.exec(attributes)?.[1];
     return PRINTS.test(src === undefined ? inline : (files.get(localPath(page, src)) ?? []).join('\n'));
   });

@@ -1,26 +1,31 @@
-// Lesson data format 3, its zod schemas, and migration from formats 1 and 2.
+// Lesson data format 4, its zod schemas, and migration from formats 1 to 3.
 // The webview imports only types from here, so zod stays out of the webview bundle.
 import { z } from 'zod';
-import { replay, ReplayError } from './replay';
+import { FILE_ENDINGS } from './languages';
+import { isCodeStep, replay, ReplayError } from './replay';
 import { firstVisibleStep } from './visible';
 
-export const LANGUAGES = ['html', 'css', 'javascript'] as const;
-export type Language = (typeof LANGUAGES)[number];
+/** A language's id in the table (shared/languages.ts), or for one that isn't in it, the name the check gave it. */
+export type Language = string;
 export const EVIDENCE = ['captions', 'speech', 'screen'] as const;
 export type Evidence = (typeof EVIDENCE)[number];
 /** Type-along lessons follow a project the video builds; concept lessons teach the video's ideas. */
 export const LESSON_KINDS = ['type-along', 'concepts'] as const;
 export type LessonKind = (typeof LESSON_KINDS)[number];
-export const LESSON_VERSION = 3;
+export const LESSON_VERSION = 4;
+const MAX_PARTS = 100_000; // values in a lesson file; the lesson of a long video has about 2,000
 
 /**
  * Relative paths like "index.html" or "css/style.css": no "..", absolute paths, hidden files or names that Windows
- * reserves, and only web pages, styles and scripts, so that a lesson from someone else can't bring in programs.
+ * reserves, and only the endings in the table of languages, so that a lesson from someone else can't bring in programs.
  */
-export const SAFE_PATH = /^(?!(?:.*\/)?(?:con|prn|aux|nul|com\d|lpt\d)[./])(?:[\w-]+(?:\.[\w-]+)*\/)*[\w-]+(?:\.[\w-]+)*\.(?:html?|css|m?js)$/i;
+export const SAFE_PATH = new RegExp(String.raw`^(?!(?:.*\/)?(?:con|prn|aux|nul|com\d|lpt\d)[./])(?:\w[\w-]*(?:\.[\w-]+)*\/)*\w[\w-]*(?:\.[\w-]+)*\.(?:${FILE_ENDINGS.join('|')})$`, 'i');
 /** One folder name that's safe on Windows: no separators or reserved characters or names, no leading dot, no trailing dot or space. */
 export const SAFE_FOLDER = /^(?!(con|prn|aux|nul|com\d|lpt\d)(\.|$))(?![. ])(?!.*[. ]$)[^<>:"/\\|?*\u0000-\u001f]{1,80}$/i;
 const FilePath = z.string().regex(SAFE_PATH, 'must be a simple relative path such as "index.html"');
+const LanguageName = z.string().regex(/^\S(?:.{0,38}\S)?$/, 'must be the name of a language');
+/** Code, without Windows line endings: the editor counts those as one character, and the lesson would type in the wrong place. */
+const Code = z.string().transform((code) => code.replace(/\r\n?/g, '\n'));
 
 const Anchor = z.union([
   z.object({ afterLine: z.number().int().min(0) }),
@@ -28,7 +33,7 @@ const Anchor = z.union([
 ]);
 
 // Fields every question has: `code` is a snippet shown with the question, in `language` (also the language of code answers).
-const QuestionBase = { prompt: z.string().min(1), code: z.string().optional(), language: z.enum(LANGUAGES).optional(), hint: z.string() };
+const QuestionBase = { prompt: z.string().min(1), code: Code.optional(), language: LanguageName.optional(), hint: z.string() };
 
 /** A question step's question: multiple choice, or a short answer that Claude checks. */
 export const QuestionSchema = z.discriminatedUnion('kind', [
@@ -49,14 +54,14 @@ export const QuestionSchema = z.discriminatedUnion('kind', [
 export const STEP_TYPES = ['add', 'edit', 'new_file', 'explain', 'question'] as const;
 
 /** Code from a part the learner asked to skip: filled in just before a step, and never shown as one. */
-const GivenSchema = z.object({ type: z.enum(['new_file', 'add']), file: FilePath, anchor: z.object({ afterLine: z.number().int().min(0) }).optional(), code: z.string() });
+const GivenSchema = z.object({ type: z.enum(['new_file', 'add']), file: FilePath, anchor: z.object({ afterLine: z.number().int().min(0) }).optional(), code: Code });
 
 export const StepSchema = z.object({
   id: z.number().int(),
   type: z.enum(STEP_TYPES),
   file: FilePath.optional(),
   anchor: Anchor.optional(),
-  code: z.string().optional(),
+  code: Code.optional(),
   explanation: z.string(), // on question steps: shown once the question is answered
   timestamp: z.number().min(0).optional(),
   note: z.string().optional(), // Claude's hint when it had to guess, e.g. "class name not said aloud"
@@ -79,6 +84,8 @@ export const ConfidenceSchema = z.object({
   lines: z.object({ matched: z.number().int().min(0), differs: z.number().int().min(0), unseen: z.number().int().min(0) }),
   captionNames: z.number().min(0).max(100), // % of code names said aloud, whole project
   checksPassed: z.boolean(),
+  unchecked: z.array(LanguageName).optional(), // languages whose code nothing checked for mistakes
+  missing: z.array(LanguageName).optional(), // the ones that could have been checked, but weren't on the PC ("Build without it")
 });
 
 /** A topic of a concept lesson; `note` is a "Heads up" when the video is wrong or out of date. */
@@ -108,11 +115,11 @@ export const ProjectSchema = z.object({
   folder: z.union([z.literal(''), z.string().regex(SAFE_FOLDER, 'must be a simple folder name')]),
   timeRange: z.tuple([z.number().min(0), z.number().min(0)]).optional(),
   intro: Intro,
-  languages: z.array(z.enum(LANGUAGES)),
+  languages: z.array(LanguageName),
   estMinutes: z.number(),
-  files: z.array(z.object({ path: FilePath, language: z.enum(LANGUAGES) })),
+  files: z.array(z.object({ path: FilePath, language: LanguageName })),
   steps: z.array(StepSchema).min(1).max(2000), // reading a lesson replays them many times
-  finalProject: z.record(FilePath, z.string()),
+  finalProject: z.record(FilePath, Code),
   confidence: ConfidenceSchema,
   firstVisibleStep: z.number().int().optional(),
   build: z.object({ evidence: z.array(z.enum(EVIDENCE)), attempts: z.array(AttemptSchema), chosen: z.number().int().min(0) }),
@@ -141,9 +148,11 @@ export const LessonSchema = z.object({
   minimum: z.number().min(1).max(100).optional(),
   request: z.string().optional(), // the learner's lesson request
   originalTitle: z.string().optional(), // the generated name, once the lesson was renamed or copied
-  projects: z.array(ProjectSchema).min(1),
+  projects: z.array(ProjectSchema).min(1).max(200),
 });
 
+// Format 3 is format 4 with only HTML, CSS and JavaScript in it.
+const LessonV3Schema = LessonSchema.extend({ schemaVersion: z.literal(3) });
 // Format 2 is format 3 without `kind`: every format-2 lesson is a type-along lesson.
 const LessonV2Schema = LessonSchema.omit({ kind: true }).extend({ schemaVersion: z.literal(2) });
 
@@ -174,7 +183,7 @@ const LessonV1Schema = z.object({
   url: z.string(),
   title: z.string(),
   channel: z.string(),
-  languages: z.array(z.enum(LANGUAGES)),
+  languages: z.array(LanguageName),
   estMinutes: z.number(),
   intro: Intro,
   confidence: z.object({
@@ -182,21 +191,21 @@ const LessonV1Schema = z.object({
     method: z.enum(['estimate', 'repo-verified']),
     breakdown: z.object({ claude: z.number(), transcriptCoverage: z.number(), lintPassed: z.boolean() }),
   }),
-  files: z.array(z.object({ path: FilePath, language: z.enum(LANGUAGES) })),
+  files: z.array(z.object({ path: FilePath, language: LanguageName })),
   steps: z.array(
     z.object({
       id: z.number().int(),
       type: z.enum(['add', 'edit', 'new_file', 'explain']),
       file: FilePath.optional(),
       anchor: Anchor.optional(),
-      code: z.string().optional(),
+      code: Code.optional(),
       explanation: z.string(),
       timestamp: z.number().min(0).optional(),
       confidence: z.number().min(1).max(100),
       confidenceReason: z.string().optional(),
     }),
   ).min(1).max(2000),
-  finalProject: z.record(FilePath, z.string()),
+  finalProject: z.record(FilePath, Code),
   warnings: z.array(z.string()).optional(),
 });
 type LessonV1 = z.infer<typeof LessonV1Schema>;
@@ -251,7 +260,7 @@ export function migrateV1(v1: LessonV1): Lesson {
 
 // ---- Reading lesson files ----
 
-export type LessonFileProblem = 'foreign' | 'newer' | 'damaged';
+export type LessonFileProblem = 'foreign' | 'newer' | 'damaged' | 'unreadable';
 
 /** A lesson file that can't be opened, with a plain message and optional technical details. */
 export class LessonFileError extends Error {
@@ -277,7 +286,7 @@ export function parseLessonText(text: string): Lesson {
 }
 
 /**
- * Validates untrusted JSON as a lesson (migrating formats 1 and 2), checks every project's steps replay, and returns it.
+ * Validates untrusted JSON as a lesson (migrating formats 1 to 3), checks every project's steps replay, and returns it.
  * The step that first opens the preview is worked out again, so lessons saved earlier follow the current rules.
  */
 export function readLesson(json: unknown): Lesson {
@@ -289,7 +298,8 @@ export function readLesson(json: unknown): Lesson {
   if (version > LESSON_VERSION) {
     throw new LessonFileError('newer', 'This lesson was made by a newer version of Learn to Code.', `Lesson format ${version}; this version reads up to ${LESSON_VERSION}.`);
   }
-  const damaged = (error: z.ZodError) => new LessonFileError('damaged', 'This lesson file is damaged.', z.prettifyError(error));
+  if (isHuge(obj)) throw new LessonFileError('damaged', 'This lesson file is damaged.', 'It has far more in it than a lesson can have.');
+  const damaged = (error: z.ZodError) => new LessonFileError('damaged', 'This lesson file is damaged.', z.prettifyError({ issues: error.issues.slice(0, 20) }));
   let lesson: Lesson;
   if (version === 1) {
     const v1 = LessonV1Schema.safeParse(obj);
@@ -299,17 +309,34 @@ export function readLesson(json: unknown): Lesson {
     const v2 = LessonV2Schema.safeParse(obj);
     if (!v2.success) throw damaged(v2.error);
     lesson = { ...v2.data, schemaVersion: LESSON_VERSION, kind: 'type-along' };
-  } else {
-    const v3 = LessonSchema.safeParse(obj);
+  } else if (version === 3) {
+    const v3 = LessonV3Schema.safeParse(obj);
     if (!v3.success) throw damaged(v3.error);
-    lesson = v3.data;
+    lesson = { ...v3.data, schemaVersion: LESSON_VERSION };
+  } else {
+    const v4 = LessonSchema.safeParse(obj);
+    if (!v4.success) throw damaged(v4.error);
+    lesson = v4.data;
   }
   checkProjects(lesson);
   for (const project of lesson.projects) project.firstVisibleStep = firstVisibleStep(project.files, project.steps);
   return lesson;
 }
 
-/** Throws a LessonFileError if project ids or folders repeat, a question or topic is broken, or any project's steps don't replay. */
+/**
+ * Returns true if JSON has far more values in it than a lesson. A file made for that could freeze VS Code, or use up all
+ * its memory with a list of everything that's wrong.
+ */
+function isHuge(json: unknown): boolean {
+  const parts = [json];
+  for (const part of parts) {
+    if (parts.length > MAX_PARTS) return true;
+    if (typeof part === 'object' && part !== null) for (const inside of Object.values(part)) parts.push(inside);
+  }
+  return false;
+}
+
+/** Throws a LessonFileError if project ids or folders repeat, a file, question or topic is broken, or any project's steps don't replay. */
 function checkProjects(lesson: Lesson): void {
   const ids = new Set<string>();
   const folders = new Set<string>();
@@ -320,7 +347,7 @@ function checkProjects(lesson: Lesson): void {
     }
     ids.add(project.id);
     folders.add(folder);
-    const problem = questionProblem(project);
+    const problem = fileProblem(project) ?? questionProblem(project);
     if (problem) throw new LessonFileError('damaged', 'This lesson file is damaged.', problem);
     try {
       replay(project.steps);
@@ -335,6 +362,25 @@ function checkProjects(lesson: Lesson): void {
   }
 }
 
+/** Returns what's wrong with a project's files or step numbers, or undefined if nothing is. */
+function fileProblem(project: Project): string | undefined {
+  const files = new Map<string, string>(); // by name in small letters: for Windows, Style.css and style.css are one file
+  for (const { path } of project.files) {
+    const other = files.get(path.toLowerCase());
+    if (other !== undefined) return `The files “${other}” and “${path}” can’t both be in one folder.`;
+    files.set(path.toLowerCase(), path);
+  }
+  const ids = new Set<number>();
+  for (const step of project.steps) {
+    if (ids.has(step.id)) return `Two steps have the number ${step.id}.`;
+    ids.add(step.id);
+    for (const { file } of [...(step.given ?? []), ...(isCodeStep(step) ? [step] : [])]) {
+      if (!file || files.get(file.toLowerCase()) !== file) return `Step ${step.id} has code for ${file ? `“${file}”` : 'a file'}, which isn’t in the lesson’s list of files.`;
+    }
+  }
+  return undefined;
+}
+
 /** Returns what's wrong with a project's questions or topic references, or undefined if nothing is. */
 function questionProblem(project: Project): string | undefined {
   const topics = new Set((project.topics ?? []).map((t) => t.id));
@@ -345,7 +391,7 @@ function questionProblem(project: Project): string | undefined {
     if (step.type !== 'question' && q) return `Step ${step.id} has a question but isn’t a question step.`;
     if (q?.kind !== 'choice') continue;
     if (q.answer >= q.options.length) return `The answer to question ${step.id} isn’t one of its options.`;
-    if (new Set(q.options.map((o) => o.text.trim().toLowerCase())).size < q.options.length) return `Question ${step.id} repeats an option.`;
+    if (new Set(q.options.map((o) => o.text.trim())).size < q.options.length) return `Question ${step.id} repeats an option.`;
   }
   return undefined;
 }

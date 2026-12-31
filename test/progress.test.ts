@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { readLesson, type Step } from '../shared/lesson';
+import { readLesson, type Lesson, type Step } from '../shared/lesson';
 import {
   jumpTo,
   lessonComplete,
@@ -14,7 +14,9 @@ import {
   recordShown,
   recordTry,
   stepResult,
+  toSkipped,
   triesLeft,
+  type Progress,
 } from '../shared/progress';
 import { replay, stepContext } from '../shared/replay';
 import concepts from '../fixtures/lessons/sample-concepts.json';
@@ -52,6 +54,21 @@ describe('skip tracking', () => {
     expect(p).toMatchObject({ index: 5, skipped: [1, 2, 4, 5], completedAt: T });
   });
 
+  it('goes back to the first skipped step: in the open project, or else in the first one with any', () => {
+    const lesson = { projects: ['p1', 'p2', 'p3'].map((id) => ({ id, steps })) } as Lesson;
+    const done = (skipped: number[]) => ({ ...newProjectProgress(T), index: 5, reached: 5, completedAt: T, skipped });
+    const at = (currentProject: string, projects: Progress['projects']): Progress => ({ schemaVersion: 1, lessonId: 'l', skipping: true, currentProject, projects });
+    /** The project and step that it goes to. */
+    const goes = (p: Progress) => {
+      const back = toSkipped(lesson, p, 'later');
+      return back && [back.currentProject, back.projects[back.currentProject].index];
+    };
+    expect(goes(at('p2', { p1: done([2]), p2: done([5, 4]) }))).toEqual(['p2', 3]);
+    expect(goes(at('p3', { p1: done([]), p2: done([5]), p3: done([]) }))).toEqual(['p2', 4]);
+    expect(goes(at('p1', { p1: done([]) }))).toBeUndefined();
+    expect(toSkipped(lesson, at('p1', { p1: done([2]) }), 'later')!.projects.p1).toEqual({ ...done([2]), index: 1 }); // still finished
+  });
+
   it('keeps the first finish time', () => {
     const done = jumpTo(newProjectProgress(T), steps, 5, T);
     expect(jumpTo(jumpTo(done, steps, 0, 'later'), steps, 5, 'later').completedAt).toBe(T);
@@ -64,6 +81,18 @@ describe('skip tracking', () => {
     expect(overallStep(lesson, progress)).toEqual({ step: 0, steps: lesson.projects[0].steps.length });
     progress.projects.p1 = jumpTo(progress.projects.p1, lesson.projects[0].steps, lesson.projects[0].steps.length, T);
     expect(lessonComplete(lesson, progress)).toBe(true);
+  });
+});
+
+describe('a finished project', () => {
+  it('still counts as finished when the learner goes back to a step they skipped', () => {
+    const lesson = readLesson(sample);
+    const { steps } = lesson.projects[0];
+    const two = { ...lesson, projects: [lesson.projects[0], { ...lesson.projects[0], id: 'p2', folder: 'Two' }] };
+    const progress = newProgress(two, true, 'p1', T);
+    progress.projects.p1 = jumpTo(jumpTo(progress.projects.p1, steps, steps.length, T), steps, 3, T);
+    progress.projects.p2 = jumpTo(newProgress(two, true, 'p2', T).projects.p2, steps, 5, T);
+    expect(overallStep(two, progress)).toEqual({ step: steps.length + 5, steps: 2 * steps.length });
   });
 });
 

@@ -32,3 +32,26 @@ export function parseMinimum(text: string): number | null | undefined {
   const n = Number(t);
   return n >= 1 && n <= 100 ? n : undefined;
 }
+
+/** Returns which of `count` items an arrow key, Home or End goes to from item `at` (-1: none yet), round and round; undefined for other keys. */
+export function nextIndex(key: string, at: number, count: number): number | undefined {
+  if (!count) return undefined;
+  if (key === 'ArrowDown' || key === 'ArrowRight') return (at + 1) % count;
+  if (key === 'ArrowUp' || key === 'ArrowLeft') return at <= 0 ? count - 1 : at - 1;
+  return key === 'Home' ? 0 : key === 'End' ? count - 1 : undefined;
+}
+
+/** Moves focus among the buttons of a menu or list with the arrow keys, Home and End. */
+export function moveFocus(e: { key: string; preventDefault(): void; currentTarget: HTMLElement }): void {
+  const items = [...e.currentTarget.querySelectorAll<HTMLElement>('button:not(:disabled)')];
+  const to = nextIndex(e.key, items.indexOf(document.activeElement as HTMLElement), items.length);
+  if (to === undefined) return;
+  e.preventDefault();
+  items[to].focus();
+}
+
+/** Says whether nothing has the focus anymore, for example because the button that had it is gone or turned off. */
+export function lostFocus(): boolean {
+  const e = document.activeElement;
+  return !e || e === document.body || e.matches(':disabled');
+}

@@ -4,10 +4,11 @@
 // pauses all of YouTube for an hour after any "Too Many Requests"; refused captions are replaced by the speech.
 import { existsSync } from 'node:fs';
 import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import tls from 'node:tls';
 import { watchUrl } from '../../shared/videoId';
-import { run, UserError, which } from '../proc';
+import { CancelledError, errorLine, run, UserError, which } from '../proc';
 
 export type VideoSource = {
   videoId: string;
@@ -20,11 +21,11 @@ export type VideoSource = {
   transcriptLang: string;
   /** YouTube refused the captions (“Too Many Requests”), so the pipeline turns the speech into text instead. */
   captionsRefused?: boolean;
-  /** The captions weren't asked for: the speech is turned into text on the graphics card instead. */
+  /** The captions weren't asked for (the speech is turned into text on the graphics card instead), or couldn't be read this time. */
   captionsSkipped?: boolean;
 };
 
-export type Captions = Pick<VideoSource, 'transcript' | 'transcriptLang' | 'captionsRefused'>;
+export type Captions = Pick<VideoSource, 'transcript' | 'transcriptLang' | 'captionsRefused' | 'captionsSkipped'>;
 
 /** A video's details from one read of its page, and yt-dlp's info from that read (never saved: its download links expire). */
 export type VideoPage = { title: string; channel: string; description: string; durationSec: number; info: string };
@@ -58,7 +59,7 @@ const YT_DLP_NOT_FOUND = 'yt-dlp (part of Agent Reach) wasn’t found. Reinstall
 
 /**
  * Reads a video's page, and its English captions unless `captions` is false (the speech is used instead). The
- * captions are also empty when the video has none, or when YouTube refuses them (`captionsRefused`). `info` lets the
+ * captions are also empty when the video has none, or when they can't be read (see fetchCaptions). `info` lets the
  * downloads skip reading the page again.
  */
 export async function fetchVideo(videoId: string, opts: ReachOptions & { captions?: boolean }): Promise<{ video: VideoSource; info: string }> {
@@ -85,6 +86,7 @@ export async function readVideoPage(videoId: string, opts: ReachOptions): Promis
   } catch {
     throw new YouTubeError(`yt-dlp returned unexpected output: ${(res.stderr || res.stdout).trim().slice(0, 300)}`);
   }
+  if (data.live_status === 'is_live') throw new YouTubeError('This is a live stream that’s still going on. Try again when it has ended.'); // downloading it wouldn't end either
   const text = (v: unknown) => (typeof v === 'string' ? v : '');
   // The caption links are nearly all of it (7 of 7.7 MB for a 14-minute video), and the downloads don't use them.
   const forDownloads = { ...data };
@@ -93,7 +95,10 @@ export async function readVideoPage(videoId: string, opts: ReachOptions): Promis
   return { title: text(data.title), channel: text(data.uploader) || text(data.channel), description: text(data.description), durationSec: Number(data.duration) || 0, info: JSON.stringify(forDownloads) };
 }
 
-/** Fetches a video's English captions through Agent Reach: empty when it has none, and `captionsRefused` when YouTube said no. */
+/**
+ * Fetches a video's English captions through Agent Reach: empty when it has none, when YouTube said no (`captionsRefused`),
+ * and when they can't be read for another reason (`captionsSkipped`, so that a later build asks for them again).
+ */
 export async function fetchCaptions(videoId: string, opts: ReachOptions): Promise<Captions> {
   try {
     // One language only: each extra language is another caption request, and YouTube rate-limits those.
@@ -101,10 +106,11 @@ export async function fetchCaptions(videoId: string, opts: ReachOptions): Promis
     return { transcript: subs.text ?? '', transcriptLang: String(subs.raw?.lang ?? 'en') };
   } catch (e) {
     if (e instanceof NoCaptionsError) return { transcript: '', transcriptLang: 'en' }; // the pipeline transcribes the audio instead
-    if (!(e instanceof ReachFailure && e.error.code === 'RATE_LIMITED')) throw e;
-    const why = isReachPause(e.error) ? 'skipped while Agent Reach pauses YouTube' : 'YouTube refused them (“Too Many Requests”)';
+    if (e instanceof CancelledError) throw e;
+    const refused = e instanceof ReachFailure && e.error.code === 'RATE_LIMITED';
+    const why = !refused ? `couldn’t be read (${(e as Error).message})` : isReachPause(e.error) ? 'skipped while Agent Reach pauses YouTube' : 'YouTube refused them (“Too Many Requests”)';
     opts.log?.(`Captions: ${why}, so the speech will be turned into text instead.`);
-    return { transcript: '', transcriptLang: 'en', captionsRefused: true };
+    return { transcript: '', transcriptLang: 'en', ...(refused ? { captionsRefused: true } : { captionsSkipped: true }) };
   }
 }
 
@@ -121,8 +127,9 @@ class NoCaptionsError extends Error {}
 
 /** Runs `agent-reach <args>` and returns its items, turning Agent Reach errors into learner-friendly messages. */
 async function reach(args: string[], opts: ReachOptions): Promise<ReachItem[]> {
+  const folder = path.join(process.env.HOME || os.homedir(), '.agent-reach', 'agent-reach-subs-x'); // it runs yt-dlp in one like this
   const res = await run(opts.agentReachPath, args, {
-    env: await processEnv(opts.configDir),
+    env: await processEnv(opts.configDir, folder),
     signal: opts.signal,
     notFound: 'Agent Reach (the `agent-reach` command) wasn’t found. Install it from GitHub (not PyPI), or set learnToCode.agentReachPath.',
   });
@@ -182,28 +189,29 @@ export type DownloadOptions = ReachOptions & {
 export async function downloadMedia(videoId: string, kind: 'audio' | 'video', dir: string, o: DownloadOptions): Promise<string> {
   await mkdir(dir, { recursive: true });
   const format = kind === 'audio'
-    ? 'bestaudio[ext=m4a]/bestaudio/best'
-    : 'bv*[height<=1080][vcodec^=avc1]/bv*[height<=1080]/b[height<=1080]/bv*/b';
-  const args = ['--no-playlist', '--newline', '--no-part', '--no-mtime', '-f', format, '-o', path.join(dir, `${kind}.%(ext)s`)];
+    ? 'bestaudio[ext=m4a]/bestaudio/best[height<=480]/worst' // a video without sound has only pictures: a small one is enough
+    : 'bv*[aspect_ratio<1][width<=1080][vcodec^=avc1]/bv*[height<=1080][vcodec^=avc1]/bv*[height<=1080]/b[height<=1080]/bv*/b'; // the first one: an upright video
+  const args = ['--no-playlist', '--newline', '--no-part', '--no-mtime', '-f', format, '-o', `${kind}.%(ext)s`];
   if (o.info) {
-    const infoFile = path.join(dir, 'page-info.json');
-    await writeFile(infoFile, o.info);
-    const res = await download(o, ytDlpArgs(...args, '--load-info-json', infoFile));
-    await rm(infoFile, { force: true });
+    const infoFile = 'page-info.json';
+    await writeFile(path.join(dir, infoFile), o.info);
+    const res = await download(o, dir, ytDlpArgs(...args, '--load-info-json', infoFile));
+    await rm(path.join(dir, infoFile), { force: true });
     if (res.code === 0) return mediaFile(dir, kind);
     // A refusal stays a refusal. Anything else (usually links that expired) gets one more try from a fresh page read.
     if (ytDlpErrorCode(res.stderr)) throw new YouTubeError(ytDlpError(res.stderr));
-    o.log?.(`Downloading the ${kind} with the page read earlier didn’t work (${lastLine(res.stderr)}). Reading the page again.`);
+    o.log?.(`Downloading the ${kind} with the page read earlier didn’t work (${errorLine(res.stderr)}). Reading the page again.`);
     for (const f of await readdir(dir)) if (f.startsWith(`${kind}.`)) await rm(path.join(dir, f), { force: true }); // else yt-dlp keeps the partial file
   }
-  const res = await download(o, ytDlpArgs(...args, watchUrl(videoId)));
+  const res = await download(o, dir, ytDlpArgs(...args, watchUrl(videoId)));
   if (res.code !== 0) throw new YouTubeError(ytDlpError(res.stderr));
   return mediaFile(dir, kind);
 }
 
-/** Runs one yt-dlp download, passing on its progress. */
-async function download(o: DownloadOptions, args: string[]) {
+/** Runs one yt-dlp download in `cwd`, passing on its progress. It would take a % or $ in a full path for a variable's name. */
+async function download(o: DownloadOptions, cwd: string, args: string[]) {
   return run(o.ytDlpPath, args, {
+    cwd,
     env: await processEnv(o.configDir),
     signal: o.signal,
     discardStdout: true,
@@ -227,21 +235,25 @@ async function mediaFile(dir: string, kind: 'audio' | 'video'): Promise<string> 
 /** Sorts a failed yt-dlp run's error into Agent Reach's codes, the way Agent Reach does; undefined for anything else. */
 function ytDlpErrorCode(stderr: string): 'NOT_FOUND' | 'PLATFORM_BLOCKED' | 'RATE_LIMITED' | undefined {
   const err = stderr.toLowerCase();
+  if (/http error 429|too many requests|rate-limited by youtube/.test(err)) return 'RATE_LIMITED'; // first: it can call the video “unavailable” too
   if (/video unavailable|private video|has been removed|does not exist/.test(err)) return 'NOT_FOUND';
   if (/sign in to confirm|not a bot/.test(err)) return 'PLATFORM_BLOCKED';
-  if (/429|too many requests/.test(err)) return 'RATE_LIMITED';
   return undefined;
 }
 
+/** What yt-dlp's errors mean when Agent Reach's codes would be wrong about them, or yt-dlp's own words hard to understand. */
+const MEANINGS: [RegExp, string][] = [
+  [/confirm your age/i, 'YouTube only shows this video to people who are signed in, because of its age limit. Learn to Code can’t read it.'],
+  [/in your country/i, 'YouTube doesn’t show this video in your country, so Learn to Code can’t read it.'],
+  [/getaddrinfo failed|could not resolve host/i, 'YouTube can’t be reached. Check your internet connection, and try again.'],
+];
+
 /** Explains a failed yt-dlp run the way Agent Reach explains its errors. */
 function ytDlpError(stderr: string, what = 'The video couldn’t be downloaded from YouTube'): string {
+  const meaning = MEANINGS.find(([error]) => error.test(stderr));
+  if (meaning) return meaning[1];
   const code = ytDlpErrorCode(stderr);
-  return code ? friendlyError({ code, message: code === 'NOT_FOUND' ? 'unavailable' : '' }) : `${what}: ${lastLine(stderr) || 'unknown error'}`;
-}
-
-/** The last line of a command's error output, shortened. */
-function lastLine(stderr: string): string {
-  return stderr.trim().split('\n').pop()?.slice(0, 200) ?? '';
+  return code ? friendlyError({ code, message: code === 'NOT_FOUND' ? 'unavailable' : '' }) : `${what}: ${errorLine(stderr) || 'unknown error'}`;
 }
 
 /** Adds the options every yt-dlp run gets, with the same JavaScript runtime choice as Agent Reach: Deno if installed, else Node. */
@@ -251,23 +263,26 @@ function ytDlpArgs(...args: string[]): string[] {
 }
 
 /** The environment for Agent Reach and its yt-dlp: this one, plus the certificate setup below and UTF-8 output. */
-async function processEnv(configDir: string): Promise<NodeJS.ProcessEnv> {
-  return { ...process.env, ...(await ytDlpEnv(configDir)), PYTHONIOENCODING: 'utf-8' };
+async function processEnv(configDir: string, folder?: string): Promise<NodeJS.ProcessEnv> {
+  return { ...process.env, ...(await ytDlpEnv(configDir, folder)), PYTHONIOENCODING: 'utf-8' };
 }
 
 /**
  * On Windows, makes the yt-dlp that Agent Reach runs trust the same roots as Windows apps. Antivirus HTTPS scanning
  * (e.g. Avast) and corporate proxies sign traffic with a root that only the OS store trusts. Two paths need it:
  * yt-dlp's normal requests (private config: use the Windows store) and its browser-imitating curl_cffi requests,
- * which only read a CA file (SSL_CERT_FILE / CURL_CA_BUNDLE).
+ * which only read a CA file (SSL_CERT_FILE / CURL_CA_BUNDLE). YouTube's captions are read that way. curl can't open a
+ * file whose path has letters such as é or я, and those are nearly always in the user's folder: then the path is given
+ * as seen from the `folder` in it that yt-dlp runs in.
  */
-async function ytDlpEnv(configDir: string): Promise<NodeJS.ProcessEnv> {
+async function ytDlpEnv(configDir: string, folder?: string): Promise<NodeJS.ProcessEnv> {
   if (process.platform !== 'win32') return {};
   await mkdir(path.join(configDir, 'yt-dlp'), { recursive: true });
   await writeFile(path.join(configDir, 'yt-dlp', 'config'), '--ignore-config\n--compat-options no-certifi\n'); // the first: read no other config after this one
   const bundle = path.join(configDir, 'ca-bundle.pem');
   await writeFile(bundle, `${(await trustedRoots()).join('\n')}\n`);
-  return { XDG_CONFIG_HOME: configDir, SSL_CERT_FILE: bundle, CURL_CA_BUNDLE: bundle };
+  const file = folder && !/^[\x20-\x7e]*$/.test(bundle) ? path.relative(folder, bundle) : bundle;
+  return { XDG_CONFIG_HOME: configDir, SSL_CERT_FILE: file, CURL_CA_BUNDLE: file };
 }
 
 /** Collects PEM roots: Node's built-in list, the Windows store when this Node can read it, and NODE_EXTRA_CA_CERTS. */

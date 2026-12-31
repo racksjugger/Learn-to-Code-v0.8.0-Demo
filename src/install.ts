@@ -1,4 +1,4 @@
-// Install all: which steps run for what's missing, the command line for the terminal that runs
+// Install all and languages for lessons: which steps run for what's missing, the command line for the terminal that runs
 // resources/install.ps1, its progress file, and reading the PATH again from Windows, so that programs installed since
 // VS Code started are found without a restart.
 import path from 'node:path';
@@ -6,10 +6,10 @@ import { missingSetup, type InstallStep, type SetupItem } from '../shared/messag
 import { run } from './proc';
 
 /**
- * The steps resources/install.ps1 knows, in the order it runs them, with what the question before it lists for each
- * (the detail follows the name: "Deno with winget").
+ * The steps resources/install.ps1 knows, in the order it runs them, with what the question before Install all lists for
+ * each (the detail follows the name: "Deno with winget"). Languages have a question of their own (code/popups.ts).
  */
-export const INSTALL_STEPS: Record<InstallStep, { label: string; detail: string }> = {
+export const INSTALL_STEPS: Record<InstallStep, { label: string; detail?: string }> = {
   claude: { label: 'Claude Code', detail: 'with Anthropic’s installer' },
   'claude-login': { label: 'Claude Code login', detail: 'in your browser, with a Claude Pro, Max, Team or Enterprise plan' },
   uv: { label: 'uv', detail: 'with winget, to install Agent Reach' },
@@ -19,6 +19,19 @@ export const INSTALL_STEPS: Record<InstallStep, { label: string; detail: string 
   ffmpeg: { label: 'ffmpeg', detail: 'with winget' },
   whisper: { label: 'Whisper', detail: 'from its GitHub release, for any graphics card (about 20 MB)' },
   'whisper-model': { label: 'Whisper model', detail: 'from Hugging Face (about 550 MB)' },
+  gcc: { label: 'C and C++' },
+  bash: { label: 'Bash' },
+  java: { label: 'Java' },
+  dotnet: { label: 'C#' },
+  go: { label: 'Go' },
+  php: { label: 'PHP' },
+  ruby: { label: 'Ruby' },
+  lua: { label: 'Lua' },
+  rust: { label: 'Rust' },
+  kotlin: { label: 'Kotlin' }, // after Java, which it needs
+  r: { label: 'R' },
+  julia: { label: 'Julia' },
+  dart: { label: 'Dart' },
 };
 
 /** Agent Reach's release on GitHub (the agent-reach package on PyPI is an impostor); the script checks its SHA-256. */

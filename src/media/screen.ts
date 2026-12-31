@@ -40,24 +40,34 @@ export async function readScreen(tools: Ffmpeg, video: string, o: ScreenOptions)
     const results: ScreenFrame[][] = new Array(batches.length);
     let done = 0;
     let next = 0;
+    const stop = new AbortController();
+    if (o.claude.signal?.aborted) stop.abort();
+    o.claude.signal?.addEventListener('abort', () => stop.abort(), { once: true });
     const worker = async () => {
       while (next < batches.length) {
         const index = next++;
-        results[index] = await readBatch(batches[index], o);
+        results[index] = await readBatch(batches[index], o.model, { ...o.claude, signal: stop.signal });
         done++;
         o.onProgress?.('reading', done / batches.length, { batches: batches.length, done });
       }
     };
     o.onProgress?.('reading', 0, { batches: batches.length, done: 0 });
-    await Promise.all(Array.from({ length: Math.min(o.parallel ?? 3, batches.length) }, worker));
+    const workers = Array.from({ length: Math.min(o.parallel ?? 3, batches.length) }, worker);
+    try {
+      await Promise.all(workers);
+    } finally {
+      stop.abort(); // when one batch failed, the others would only use up the learner's Claude usage
+      await Promise.allSettled(workers);
+    }
     return { model: o.model, frames: results.flat().sort((a, b) => a.time - b.time) };
   } finally {
-    await rm(dir, { recursive: true, force: true });
+    // Windows can hold on to a file for a moment. If the folder can't be deleted, that isn't worth losing the work for.
+    await rm(dir, { recursive: true, force: true, maxRetries: 5 }).catch((e: Error) => o.log?.(`Couldn’t delete the temporary folder ${dir}: ${e.message}`));
   }
 }
 
 /** Sends one batch of frames to Claude and returns what it read in each. */
-async function readBatch(batch: Frame[], o: ScreenOptions): Promise<ScreenFrame[]> {
+async function readBatch(batch: Frame[], model: string, claude: ClaudeOptions): Promise<ScreenFrame[]> {
   const images = await Promise.all(
     batch.map(async (f, i) => ({
       mediaType: 'image/jpeg' as const,
@@ -66,12 +76,12 @@ async function readBatch(batch: Frame[], o: ScreenOptions): Promise<ScreenFrame[
     })),
   );
   const reply = await askClaude(
-    { label: 'screen', model: o.model, effort: 'low', system: SCREEN_SYSTEM, prompt: screenPrompt(batch.length), images, schema: ScreenResult },
-    o.claude,
+    { label: 'screen', model, effort: 'low', system: SCREEN_SYSTEM, prompt: screenPrompt(batch.length), images, schema: ScreenResult },
+    claude,
   );
   return reply.data.frames
     .filter((r) => r.frame >= 1 && r.frame <= batch.length && r.code.trim())
-    .map((r) => ({ time: batch[r.frame - 1].time, file: r.file.trim(), code: r.code.replace(/\r\n?/g, '\n').replace(/\s+$/gm, '') }));
+    .map((r) => ({ time: batch[r.frame - 1].time, file: r.file.trim(), code: r.code.replace(/\r\n?/g, '\n').replace(/[ \t]+$/gm, '').trimEnd() }));
 }
 
 /** Keeps the frames inside a time range (for mini lessons). */

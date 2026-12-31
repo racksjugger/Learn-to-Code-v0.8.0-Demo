@@ -2,10 +2,10 @@
 import type { AttemptRow, BuildStatus } from '../../shared/messages';
 import type { RateLimit } from '../claude/client';
 
-export type StageId = 'source' | 'speech' | 'verify' | 'screen' | 'write' | 'check' | 'save';
+export type StageId = 'source' | 'speech' | 'verify' | 'language' | 'screen' | 'write' | 'check' | 'save';
 
-const STAGE_WEIGHTS: Record<StageId, number> = { source: 5, speech: 15, verify: 5, screen: 30, write: 40, check: 10, save: 5 };
-const ORDER: StageId[] = ['source', 'speech', 'verify', 'screen', 'write', 'check', 'save'];
+const STAGE_WEIGHTS: Record<StageId, number> = { source: 5, speech: 15, verify: 5, language: 10, screen: 30, write: 40, check: 10, save: 5 };
+const ORDER: StageId[] = ['source', 'speech', 'verify', 'language', 'screen', 'write', 'check', 'save'];
 
 /** Keeps the build status and sends a fresh copy whenever it changes. */
 export class Tracker {
@@ -111,17 +111,12 @@ export class Tracker {
     this.s.stages = ORDER.filter((id) => this.labels[id]).map((id) => ({ id, label: this.labels[id]! }));
   }
 
-  /** Recomputes the overall percent from the stage weights and sends the status. */
+  /** Recomputes the overall percent from the stage weights and sends the status. It never goes back: stages can join late, and a retry can return to one. */
   private push(): void {
-    const ids = this.s.stages.map((st) => st.id as StageId);
-    const total = ids.reduce((n, id) => n + STAGE_WEIGHTS[id], 0) || 1;
-    let before = 0;
-    for (const id of ids) {
-      if (id === this.s.stage) break;
-      before += STAGE_WEIGHTS[id];
-    }
-    const current = STAGE_WEIGHTS[this.s.stage as StageId] ?? 0;
-    this.s.percent = Math.min(100, Math.round(((before + current * this.fraction) / total) * 100));
+    const weight = (ids: StageId[]) => ids.reduce((n, id) => n + (this.labels[id] ? STAGE_WEIGHTS[id] : 0), 0);
+    const at = ORDER.indexOf(this.s.stage as StageId);
+    const done = weight(ORDER.slice(0, at)) + weight([ORDER[at]]) * this.fraction;
+    this.s.percent = Math.max(this.s.percent, Math.min(100, Math.round((done / (weight(ORDER) || 1)) * 100)));
     this.emit(this.status);
   }
 }

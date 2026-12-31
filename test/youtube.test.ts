@@ -7,8 +7,8 @@ import { parseVideoId, watchUrl } from '../shared/videoId';
 import { Evidence, loadSource, type SourceInfo, type Tools } from '../src/pipeline/evidence';
 import { Tracker } from '../src/pipeline/status';
 import { captionLines, findQuoteTime, formatTimed, sliceLines, speechLines } from '../src/pipeline/transcript';
-import { run, type ProcResult } from '../src/proc';
-import { downloadMedia, fetchVideo, friendlyError, isReachPause, type VideoSource } from '../src/sources/youtube';
+import { CancelledError, run, UserError, type ProcResult } from '../src/proc';
+import { downloadMedia, fetchCaptions, fetchVideo, friendlyError, isReachPause, type VideoSource } from '../src/sources/youtube';
 import { Cache } from '../src/store';
 
 // No test talks to YouTube: Agent Reach and yt-dlp are answered by fakeTools below.
@@ -85,7 +85,7 @@ const PAGE = {
 };
 const TOO_MANY = 'ERROR: [youtube] GteJWhCikCk: HTTP Error 429: Too Many Requests';
 
-type Fakes = { subtitle?: object; page?: ProcResult; download?: (from: 'info' | 'page') => ProcResult | undefined };
+type Fakes = { subtitle?: object | string; page?: ProcResult; download?: (from: 'info' | 'page') => ProcResult | undefined };
 let loadedInfo = '';
 
 /**
@@ -94,10 +94,12 @@ let loadedInfo = '';
  */
 function fakeTools(fakes: Fakes = {}): string[] {
   const calls: string[] = [];
-  vi.mocked(run).mockImplementation(async (cmd, args) => {
+  vi.mocked(run).mockImplementation(async (cmd, args, o) => {
     if (cmd === 'agent-reach' && args[1] === 'subtitle') {
       calls.push('agent-reach subtitle');
       const answer = fakes.subtitle ?? { text: 'caption text', raw: { lang: 'en' } };
+      if (answer instanceof Error) throw answer;
+      if (typeof answer === 'string') return { code: 1, stdout: '', stderr: answer };
       const out = 'code' in answer ? { ok: false, items: [], error: answer } : { ok: true, items: [answer] };
       return { code: 0, stdout: JSON.stringify(out), stderr: '' };
     }
@@ -108,9 +110,9 @@ function fakeTools(fakes: Fakes = {}): string[] {
     }
     const from = args.includes('--load-info-json') ? 'info' : 'page';
     calls.push(`yt-dlp download from ${from}`);
-    if (from === 'info') loadedInfo = await readFile(args[args.indexOf('--load-info-json') + 1], 'utf8');
+    if (from === 'info') loadedInfo = await readFile(path.resolve(o.cwd!, args[args.indexOf('--load-info-json') + 1]), 'utf8');
     const res = fakes.download?.(from) ?? { code: 0, stdout: '', stderr: '' };
-    const file = args[args.indexOf('-o') + 1].replace('%(ext)s', 'm4a');
+    const file = path.resolve(o.cwd!, args[args.indexOf('-o') + 1].replace('%(ext)s', 'm4a'));
     if (!existsSync(file)) await writeFile(file, res.code === 0 ? `whole, from the ${from}` : 'partial');
     return res;
   });
@@ -120,7 +122,7 @@ function fakeTools(fakes: Fakes = {}): string[] {
 describe('reading YouTube', () => {
   let dir = '';
   const opts = () => ({ agentReachPath: 'agent-reach', configDir: dir, ytDlpPath: 'yt-dlp' });
-  const tools = (): Tools => ({ claudePath: 'claude', agentReachPath: 'agent-reach', ytDlpPath: 'yt-dlp', ytDlpConfigDir: dir });
+  const tools = (): Tools => ({ claudePath: 'claude', agentReachPath: 'agent-reach', ytDlpPath: 'yt-dlp', ytDlpConfigDir: dir, languagePaths: () => ({}), resources: '' });
   const signal = new AbortController().signal;
   beforeAll(async () => {
     dir = await mkdtemp(path.join(os.tmpdir(), 'ltc-youtube-'));
@@ -177,6 +179,58 @@ describe('reading YouTube', () => {
       expect(video).toMatchObject({ title: 'Learn CSS flexbox', transcript: '', captionsRefused: true });
       expect(lines[lines.length - 1]).toMatch(subtitle === PAUSED ? /skipped while Agent Reach pauses/ : /YouTube refused them/);
     }
+  });
+
+  it('keeps going without captions when they can’t be read for another reason, and asks for them again next time', async () => {
+    const timeout = { code: 'TIMEOUT', message: 'yt-dlp timed out after 60s' };
+    for (const [subtitle, why] of [[timeout, 'timed out'], ['Traceback (most recent call last):\nOSError: disk', 'OSError: disk'], [new UserError('Agent Reach wasn’t found.'), 'wasn’t found']] as const) {
+      const lines: string[] = [];
+      const cache = new Cache(await mkdtemp(path.join(dir, 'cache-captions-')));
+      fakeTools({ subtitle });
+      const load = () => loadSource({ kind: 'youtube', videoId: 'GteJWhCikCk' }, tools(), cache, signal, (line) => lines.push(line));
+      expect(await load()).toMatchObject({ title: 'Learn CSS flexbox', captions: '', captionsRefused: undefined });
+      expect(lines[lines.length - 1]).toMatch(new RegExp(`^Captions: couldn’t be read .*${why}.*, so the speech`, 's'));
+      fakeTools();
+      expect((await load()).captions).toBe('caption text');
+    }
+    fakeTools({ subtitle: new CancelledError() });
+    await expect(fetchVideo('GteJWhCikCk', opts())).rejects.toThrow('Cancelled');
+  });
+
+  it('gives Agent Reach a certificate file that curl can open when the user’s name has letters like é or я', async () => {
+    const home = path.join(dir, 'José Иван');
+    vi.stubEnv('HOME', home);
+    fakeTools();
+    await fetchCaptions('GteJWhCikCk', { ...opts(), configDir: path.join(home, 'AppData', 'Roaming', 'Code') });
+    vi.unstubAllEnvs();
+    const { SSL_CERT_FILE, CURL_CA_BUNDLE } = vi.mocked(run).mock.lastCall![2].env!;
+    expect(CURL_CA_BUNDLE).toBe(SSL_CERT_FILE);
+    expect(SSL_CERT_FILE).toMatch(/^[\x20-\x7e]+$/);
+    const inside = path.join(home, '.agent-reach', 'agent-reach-subs-1a2b'); // where Agent Reach runs yt-dlp
+    expect(await readFile(path.resolve(inside, SSL_CERT_FILE!), 'utf8')).toContain('BEGIN CERTIFICATE');
+  });
+
+  it('refuses a live stream, whose download would never end', async () => {
+    const calls = fakeTools({ page: { code: 0, stdout: JSON.stringify({ ...PAGE, live_status: 'is_live', duration: null }), stderr: '' } });
+    await expect(fetchVideo('GteJWhCikCk', opts())).rejects.toThrow(/live stream that’s still going on/);
+    expect(calls).toEqual(['yt-dlp page']);
+    fakeTools({ page: { code: 0, stdout: JSON.stringify({ ...PAGE, live_status: 'was_live' }), stderr: '' } });
+    expect((await fetchVideo('GteJWhCikCk', opts())).video.title).toBe('Learn CSS flexbox');
+  });
+
+  it('explains yt-dlp’s errors with what’s really wrong', async () => {
+    const said = async (stderr: string) => {
+      fakeTools({ page: { code: 1, stdout: '', stderr: `ERROR: [youtube] a429bcdefgh: ${stderr}` } });
+      return fetchVideo('GteJWhCikCk', opts()).then(() => '', (e: Error) => e.message);
+    };
+    expect(await said('Video unavailable. This content isn’t available, try again later. The current session has been rate-limited by YouTube for up to an hour.')).toMatch(/Too Many Requests/);
+    expect(await said('Sign in to confirm your age. This video may be inappropriate for some users. Use --cookies-from-browser')).toMatch(/age limit/);
+    expect(await said('Sign in to confirm you’re not a bot. Use --cookies-from-browser')).toMatch(/verification check/);
+    expect(await said('The uploader has not made this video available in your country\nYou might want to use a VPN or a proxy server (with --proxy) to workaround.')).toMatch(/in your country/);
+    expect(await said('Video unavailable. This video contains content from SME, who has blocked it in your country on copyright grounds')).toMatch(/in your country/);
+    expect(await said('Unable to download webpage: [Errno 11001] getaddrinfo failed (caused by TransportError())')).toMatch(/Check your internet connection/);
+    expect(await said('Private video. Sign in if you’ve been granted access to this video.')).toMatch(/private or removed/);
+    expect(await said('Premieres in 3 hours')).toMatch(/Premieres in 3 hours/); // the video’s own id isn’t an “HTTP Error 429”
   });
 
   it('stops when YouTube refuses the video page itself', async () => {

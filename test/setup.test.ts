@@ -46,6 +46,15 @@ describe.runIf(process.platform === 'win32')('finding Claude Code', () => {
 });
 
 describe('setup check', () => {
+  it.runIf(process.platform === 'win32')('doesn’t call a Claude Code that can’t start installed', async () => {
+    const claude = async (setting = 'claude') => (await checkSetup({ claudePath: setting, agentReachPath: 'agent-reach' }))[0];
+    touch('PATH', 'claude.cmd'); // npm's, whose program was deleted
+    expect(await claude()).toMatchObject({ ok: false, steps: ['claude', 'claude-login'] });
+    const broken = touch('PATH', 'claude.exe');
+    expect(await claude()).toMatchObject({ ok: false, note: expect.stringMatching(/didn’t start/), steps: ['claude', 'claude-login'] });
+    expect((await claude(broken)).steps).toBeUndefined(); // the setting would still name the broken one
+  });
+
   it('lists everything as missing on a new computer, with a way to get each', async () => {
     const items = await checkSetup({ claudePath: 'claude', agentReachPath: 'agent-reach' });
     expect(items.map((i) => [i.id, i.ok, i.required])).toEqual([

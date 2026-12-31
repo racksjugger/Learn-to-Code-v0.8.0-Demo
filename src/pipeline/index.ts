@@ -1,8 +1,8 @@
 // Pipeline v2: read the link or file → captions/details or transcribe → check it's a supported
 // tutorial and find its projects → popups → gather evidence → write (attempts) → check and score → save.
 // No VS Code imports, so scripts/cli.ts can run it from a terminal too.
-import type { Attempt, Evidence as EvidenceKind, Lesson, Project } from '../../shared/lesson';
-import { formatDuration, formatTime, type AttemptRow, type BuildStatus, type Dialog } from '../../shared/messages';
+import { LESSON_VERSION, type Attempt, type Evidence as EvidenceKind, type Lesson, type Project } from '../../shared/lesson';
+import { formatDuration, formatTime, resetTime, type AttemptRow, type BuildStatus, type Dialog } from '../../shared/messages';
 import { askClaude, ClaudeError, type ClaudeOptions } from '../claude/client';
 import * as prompts from '../claude/prompts';
 import { buildScreenIndex, scoreProject, spokenText, type ScreenIndex } from '../confidence';
@@ -12,12 +12,14 @@ import { projectFolderNames } from '../projects';
 import type { Cache } from '../store';
 import { assembleProject, normalizeFiles, normalizePath } from './assemble';
 import { bestAttempt, bestScore, expectedSeconds, higherScoreUnlikely, nextAttempt, recordSpeed, type Speeds } from './attempts';
+import { checkAndFix, getLanguages, type GetLanguage } from './code';
 import { buildConceptProject } from './concepts';
-import { Evidence, loadSource, speechOnGpu, type BuildInput, type SourceInfo, type Tools } from './evidence';
+import { Evidence, loadSource, NOTHING_TO_USE, speechOnGpu, type BuildInput, type SourceInfo, type Tools } from './evidence';
 import { fitToMinutes } from './fit';
+import { packagesNote, videoLanguages } from './languages';
 import { ticking, Tracker } from './status';
 import type { PlannedStep, ProjectFile } from './steps';
-import { captionLines, findQuoteTime, formatTimed, plainText, sliceLines, speechLines, type TimedLine } from './transcript';
+import { bestLines, captionLines, findQuoteTime, formatTimed, plainText, sliceLines, speechLines, type TimedLine } from './transcript';
 
 export type { BuildInput, Tools } from './evidence';
 
@@ -42,14 +44,16 @@ export type PipelineOptions = {
   /** Shows a popup and resolves with the chosen answer (or the dialog's `dismiss` answer). */
   ask: (dialog: Dialog) => Promise<string>;
   closeDialog: (id: string) => void;
+  /** Gets a language that the video needs and this PC doesn't have; false builds the lesson without it. */
+  getLanguage: GetLanguage;
+  /** Makes sure that the lesson model can be used; throws the reason if not. Left out when no model is needed (a saved lesson). */
+  checkModel?: () => Promise<void>;
   /** Lets the learner start the first mini lesson while the rest build, and adds each one as it's ready. */
   onPartial?: (lesson: Lesson, pending: string[]) => void;
   /** Stops retrying and keeps the best lesson so far ("Use best so far"). Set by the caller at any time. */
   stopRetries?: AbortSignal;
 };
 
-const SUPPORTED = new Set(['html', 'css', 'javascript']);
-const NOT_A_LANGUAGE = new Set(['json', 'markdown', 'text', 'plaintext', 'svg']);
 const LONG_VIDEO_SEC = 60 * 60;
 
 type Selected = { id: string; title: string; folder: string; range?: [number, number]; count: number };
@@ -63,7 +67,8 @@ export async function buildLesson(req: BuildRequest, o: PipelineOptions): Promis
   const t = new Tracker(o.status, { source, verify: 'Check it’s a supported tutorial and find its projects', write: 'Write the lesson', save: 'Save the lesson' }, req.minimum);
   if (req.screenCheck) t.addStage('screen', 'Read the code on the video screen');
   t.stage('source', `${source.replace(/^Get/, 'Getting').replace(/^Read/, 'Reading')}…`);
-  const src = await loadSource(req.input, o.tools, o.cache, o.signal, o.log, { captions: !preferSpeech });
+  // The model is checked while the video is looked up, so that it takes no extra time, and a model that can't be used ends the build at once.
+  const [src] = await Promise.all([loadSource(req.input, o.tools, o.cache, o.signal, o.log, { captions: !preferSpeech }), o.checkModel?.()]);
   o.log(`Video “${src.title}” by ${src.channel || 'unknown'}: ${src.durationSec}s, ${preferSpeech && !src.captions ? 'captions not needed (the speech is turned into text on the graphics card)' : `${src.captions.length} caption characters`}.`);
 
   if (req.request) o.log(`Lesson request: ${req.request}`);
@@ -108,15 +113,16 @@ export async function buildLesson(req: BuildRequest, o: PipelineOptions): Promis
   if (needSpeech) await ev.getSpeechOrCaptions(preferSpeech);
 
   const lines = ev.lines();
-  const words = plainText(lines);
-  if (words.trim().length < 300 && !req.screenCheck) throw new UserError('This video has too little speech to build a lesson from.');
+  if (ev.quiet() && !req.screenCheck) throw new UserError('This video has too little speech to build a lesson from.');
 
   t.stage('verify', 'Checking that it’s a supported tutorial and finding its projects…');
   const details: prompts.VideoDetails = { title: src.title, channel: src.channel, description: src.description, durationSec: src.durationSec };
   const verdict = await timed(t, speeds, saveSpeed, `verify@${o.verifyModel}`, 15, 0, 1,
     askClaude({ label: 'verify', model: o.verifyModel, effort: 'low', system: prompts.VERIFY_SYSTEM, prompt: prompts.verifyPrompt(details, formatTimed(lines), req.request), schema: prompts.VerifyResult }, claude(false)));
-  rejectUnsupported(verdict.data);
-  o.log(`The check says: ${verdict.data.kind}${verdict.data.showsCode ? ', code on screen' : ', no code on screen'}. ${verdict.data.reason}`);
+  o.log(`The check says: ${verdict.data.kind}, ${verdict.data.languages.join(', ') || 'no language'}${verdict.data.showsCode ? ', code on screen' : ', no code on screen'}. ${verdict.data.reason}`);
+  const languages = videoLanguages(verdict.data);
+  const notes = packagesNote(verdict.data.packages, languages[0]);
+  await getLanguages(languages, o, t);
 
   if (verdict.data.kind === 'concepts') {
     // A concept lesson: the screen is read only when the video shows code.
@@ -127,7 +133,9 @@ export async function buildLesson(req: BuildRequest, o: PipelineOptions): Promis
       model: req.model,
       checkModel: o.verifyModel,
       screen,
-      languages: verdict.data.languages,
+      languages,
+      tools: o.tools,
+      notes,
       request: req.request,
       t,
       ev,
@@ -139,7 +147,7 @@ export async function buildLesson(req: BuildRequest, o: PipelineOptions): Promis
       timed: (key, fallback, from, to, work) => timed(t, speeds, saveSpeed, key, fallback, from, to, work),
     });
     const lesson: Lesson = {
-      schemaVersion: 3,
+      schemaVersion: LESSON_VERSION,
       kind: 'concepts',
       id: newLessonId(src.key),
       source: src.source,
@@ -151,18 +159,16 @@ export async function buildLesson(req: BuildRequest, o: PipelineOptions): Promis
       ...(req.request ? { request: req.request } : {}),
       projects: [built.project],
     };
-    t.stage('save', 'Saving the lesson…');
-    await o.cache.saveLesson(lesson);
-    t.stage('save', 'Done!', 1);
-    return lesson;
+    return keepLesson(lesson, o, t);
   }
 
   const selected = await chooseProjects(verdict.data.projects, lines, src, o);
 
   if (req.screenCheck) await ev.getScreen();
+  if (ev.quiet() && !ev.screen?.frames.length) throw new UserError(NOTHING_TO_USE);
 
   const lesson: Lesson = {
-    schemaVersion: 3,
+    schemaVersion: LESSON_VERSION,
     kind: 'type-along',
     id: newLessonId(src.key),
     source: src.source,
@@ -178,7 +184,7 @@ export async function buildLesson(req: BuildRequest, o: PipelineOptions): Promis
   const rows: AttemptRow[] = [];
   const shares = shareOf(selected);
   for (const [index, sel] of selected.entries()) {
-    const built = await buildProject({ req, o, t, ev, src, details, sel, share: shares[index], index, total: selected.length, rows, claude: claude(true), speeds: () => speeds, saveSpeed });
+    const built = await buildProject({ req, o, t, ev, src, details, notes, sel, share: shares[index], index, total: selected.length, rows, claude: claude(true), speeds: () => speeds, saveSpeed });
     lesson.model = built.model;
     lesson.projects.push(built.project);
     if (selected.length === 1) lesson.title = built.project.title;
@@ -188,8 +194,13 @@ export async function buildLesson(req: BuildRequest, o: PipelineOptions): Promis
     }
   }
 
+  return keepLesson(lesson, o, t);
+}
+
+/** Saves a finished lesson, so that the same video opens it again. If that fails (a full disk), the learner still gets the lesson. */
+async function keepLesson(lesson: Lesson, o: PipelineOptions, t: Tracker): Promise<Lesson> {
   t.stage('save', 'Saving the lesson…');
-  await o.cache.saveLesson(lesson);
+  await o.cache.saveLesson(lesson).catch((e: Error) => o.log(`Couldn’t save the lesson for the next time: ${e.message}`));
   t.stage('save', 'Done!', 1);
   return lesson;
 }
@@ -198,16 +209,22 @@ export async function buildLesson(req: BuildRequest, o: PipelineOptions): Promis
 async function chooseProjects(found: prompts.VerifyResult['projects'], lines: TimedLine[], src: SourceInfo, o: PipelineOptions): Promise<Selected[]> {
   if (found.length <= 1) return [{ id: 'p1', title: found[0]?.title ?? src.title, folder: '', count: 1 }];
   const end = src.durationSec || Infinity;
+  let last = 0;
   const starts = found
-    .map((p) => ({ ...p, start: Math.max(0, Math.min(end, findQuoteTime(lines, p.startQuote) ?? p.startSec)) }))
+    .map((p) => {
+      const start = findQuoteTime(lines, p.startQuote, p.startSec) ?? p.startSec;
+      if (start >= 0 && start < end) last = start; // a time that isn't in the video: with the project before it
+      return { ...p, start: last };
+    })
     .sort((a, b) => a.start - b.start);
-  starts[0].start = 0; // the first project includes the video's introduction
+  const first = starts[0].start;
+  for (const p of starts) if (p.start === first) p.start = 0; // the first project includes the video's introduction
   const folders = projectFolderNames(starts.map((p) => p.title));
   const all: Selected[] = starts.map((p, i) => ({
     id: `p${i + 1}`,
     title: p.title,
     folder: folders[i],
-    range: [p.start, i + 1 < starts.length ? starts[i + 1].start : end] as [number, number],
+    range: [p.start, starts.find((next) => next.start > p.start)?.start ?? end], // two that seem to start together share their part of the video
     count: starts.length,
   }));
   o.log(`Projects: ${all.map((p) => `${p.title} @${formatTime(p.range![0])}`).join(', ')}`);
@@ -240,6 +257,7 @@ type ProjectJob = {
   ev: Evidence;
   src: SourceInfo;
   details: prompts.VideoDetails;
+  notes: string[]; // for the lesson's notes: packages the video uses
   sel: Selected;
   share: number; // this project's part of the length asked for
   index: number;
@@ -250,7 +268,7 @@ type ProjectJob = {
   saveSpeed: (key: string, seconds: number) => void;
 };
 
-type Candidate = { project: Project; files: ProjectFile[]; problems: string[] };
+type Candidate = { project: Project; files: ProjectFile[]; problems: string[]; mistakes: string[] }; // mistakes: what the checks still find in the code
 
 /**
  * Builds one project with as many attempts as the minimum needs: each retry adds
@@ -268,8 +286,11 @@ async function buildProject(job: ProjectJob): Promise<{ project: Project; model:
   let model = req.model;
   let stop = false;
   let unlikelyShown = false;
+  let failed = 0; // attempts in a row that came to nothing
+  let gaveUp = ''; // why there are no more attempts although the minimum wasn't reached, for the lesson's notes
   const stopper = new AbortController();
-  job.o.stopRetries?.addEventListener('abort', () => stopper.abort(), { once: true });
+  const signal = anySignal(o.signal, stopper.signal);
+  o.stopRetries?.addEventListener('abort', () => attempts.length && stopper.abort(), { once: true }); // a project's first attempt always finishes
   const prefix = sel.count > 1 ? `${sel.title}: ` : '';
 
   const context = () => projectContext(job, used);
@@ -277,8 +298,8 @@ async function buildProject(job: ProjectJob): Promise<{ project: Project; model:
     const ctx = context();
     candidates.forEach((c, i) => {
       const scored = scoreProject({ files: c.files, steps: c.project.steps.map(({ differs: _d, ...s }) => s), screen: ctx.screen, spoken: ctx.spoken, checksPassed: c.project.confidence.checksPassed });
-      c.project = { ...c.project, confidence: scored.confidence, steps: scored.steps };
-      c.problems = problemsOf(scored);
+      c.project = { ...c.project, confidence: { ...c.project.confidence, ...scored.confidence }, steps: scored.steps }; // what was checked stays the same
+      c.problems = problemsOf(scored, c.mistakes);
       attempts[i] = { ...attempts[i], score: scored.confidence.overall };
     });
   };
@@ -292,12 +313,11 @@ async function buildProject(job: ProjectJob): Promise<{ project: Project; model:
     try {
       for (const kind of plan.evidence) {
         if (used.includes(kind)) continue;
-        if (kind === 'speech') await ev.getSpeech();
-        else if (kind === 'screen') await ev.getScreen();
+        if (kind === 'speech') await ev.getSpeech(signal);
+        else if (kind === 'screen') await ev.getScreen(signal);
         used.push(kind);
         rescoreAll(); // new evidence changes how earlier attempts measure up
       }
-      const signal = anySignal(o.signal, stopper.signal);
       const n = attempts.length + 1;
       const label = attempts.length || req.minimum ? `Attempt ${n}: ` : '';
       t.stage('write', `${prefix}${label}${plan.kind === 'repair' ? 'Fixing the differences found…' : 'Writing the project code…'}`, writeFraction(job.index, job.total, 0, attempts.length));
@@ -312,23 +332,28 @@ async function buildProject(job: ProjectJob): Promise<{ project: Project; model:
       const attempt: Attempt = { kind: plan.kind, evidence: [...used], score: result.candidate.project.confidence.overall, seconds: Math.round((Date.now() - started) / 1000), tokensIn: after.in - before.in, tokensOut: after.out - before.out };
       attempts.push(attempt);
       candidates.push(result.candidate);
+      failed = 0;
       o.log(`${prefix}attempt ${n} (${plan.kind}, ${used.join('+')}): ${attempt.score}% in ${attempt.seconds}s.`);
       showRows();
     } catch (e) {
-      if (stopper.signal.aborted && attempts.length && !o.signal.aborted) break; // "Use best so far" or Yes on the popup
-      if (e instanceof ClaudeError && e.kind === 'limit' && attempts.length) {
-        const when = e.resetsAt ? `, resets at ${new Date(e.resetsAt * 1000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}` : '';
+      if (!attempts.length || o.signal.aborted) throw e;
+      if (stopper.signal.aborted) break; // "Use best so far" or Yes on the popup
+      if (e instanceof ClaudeError && e.kind === 'limit') {
+        const when = e.resetsAt ? ` It resets ${resetTime(e.resetsAt)}.` : '';
         const best = bestScore(attempts);
-        const choice = await o.ask({ id: 'usage-limit', title: `Usage limit reached${when}.`, body: `Use the best lesson so far (${best}%)?`, choices: [{ id: 'use', label: `Use the ${best}% lesson`, primary: true }, { id: 'cancel', label: 'Cancel' }], dismiss: 'cancel' });
+        const choice = await o.ask({ id: 'usage-limit', title: `Usage limit reached.${when}`, body: `Use the best lesson so far (${best}%)?`, choices: [{ id: 'use', label: `Use the ${best}% lesson`, primary: true }, { id: 'cancel', label: 'Cancel' }], dismiss: 'cancel' });
         if (choice === 'use') break;
         throw new CancelledError();
       }
-      const missingTool = e instanceof UserError && !(e instanceof ClaudeError) && plan.evidence.some((k) => !used.includes(k));
-      if (!missingTool || !attempts.length) throw e;
-      // A retry couldn't gather its evidence (e.g. Whisper or ffmpeg missing): skip that kind and keep going.
-      const kind = plan.evidence.find((k) => !used.includes(k))!;
-      unavailable.add(kind);
-      o.log(`Couldn’t use ${kind} for a retry: ${(e as Error).message}`);
+      // Whatever goes wrong in a later attempt, the lesson so far is kept.
+      const kind = plan.evidence.find((k) => !used.includes(k));
+      o.log(`${prefix}${kind ? `couldn’t use ${kind} for a retry` : `attempt ${attempts.length + 1} failed`}: ${(e as Error).message}`);
+      if (kind) unavailable.add(kind); // its evidence couldn't be gathered (e.g. Whisper or ffmpeg is missing): go on without it
+      else if (e instanceof UserError || ++failed === 2) {
+        // Trying again won't help (Claude Code is logged out or gone), or didn't.
+        gaveUp = `The attempts stopped at ${bestScore(attempts)}%, below your minimum of ${req.minimum}%. ${e instanceof UserError ? e.message : 'Two in a row failed. The details are in the “Learn to Code!” output panel.'}`;
+        break;
+      }
     }
 
     const allUsed = (['speech', 'screen'] as EvidenceKind[]).every((k) => used.includes(k) || unavailable.has(k));
@@ -355,6 +380,7 @@ async function buildProject(job: ProjectJob): Promise<{ project: Project; model:
   const chosen = bestAttempt(attempts);
   job.rows.push(...showRows());
   const project: Project = { ...candidates[chosen].project, build: { evidence: [...used], attempts, chosen } };
+  if (gaveUp) project.warnings = [gaveUp, ...(project.warnings ?? [])];
   return { project, model };
 }
 
@@ -374,10 +400,10 @@ function projectContext(job: ProjectJob, used: EvidenceKind[]): Context {
       speech: has('speech') && speech.length ? formatTimed(speech) : undefined,
       captions: has('captions') && captions.length ? formatTimed(captions) : undefined,
     },
-    transcript: formatTimed(has('speech') && speech.length ? speech : captions),
+    transcript: formatTimed(bestLines(has('speech') ? speech : [], captions)),
     screen: has('screen') && frames.length ? buildScreenIndex(frames) : undefined,
     spoken: spokenText(`${has('captions') ? plainText(captions) : ''}\n${has('speech') ? plainText(speech) : ''}`),
-    hint: sel.range && sel.count > 1 ? { title: sel.title, from, to: Number.isFinite(to) ? to : src.durationSec, count: sel.count } : undefined,
+    hint: sel.range && sel.count > 1 ? { title: sel.title, from, to, count: sel.count } : undefined,
   };
 }
 
@@ -402,22 +428,31 @@ async function repairAttempt(job: ProjectJob, ctx: Context, best: Candidate, cla
   return { candidate: await planAndAssemble(job, ctx, claude, label, earlier, files, intro, []), model: reply.model };
 }
 
-/** Plans the steps for a set of files, shaped by the learner's request if there is one, then assembles and scores the project. */
+/** Checks the code and fixes its mistakes, plans its steps (shaped by the learner's request if there is one), then assembles and scores the project. */
 async function planAndAssemble(
   job: ProjectJob,
   ctx: Context,
   claude: ClaudeOptions,
   label: string,
   earlier: number,
-  files: ProjectFile[],
+  written: ProjectFile[],
   intro: Parameters<typeof assembleProject>[0]['intro'],
   gaps: string[],
 ): Promise<Candidate> {
   const { req, t, details, sel } = job;
-  t.progress(writeFraction(job.index, job.total, 0.5, earlier), `${label}Splitting the code into small steps…`);
+  const half = writeFraction(job.index, job.total, 0.5, earlier);
+  const { files, check } = await checkAndFix(written, {
+    tools: job.o.tools,
+    model: req.model,
+    details,
+    claude,
+    say: (message) => t.progress(half, `${label}${message}`),
+    timed: (key, fallback, work) => timed(t, job.speeds(), job.saveSpeed, key, fallback, half, half, work),
+  });
+  t.progress(half, `${label}Splitting the code into small steps…`);
   const { title, summary, youWillBuild, objectives, prerequisites } = intro;
   const split = { label: 'steps', model: req.model, effort: 'high' as const, system: prompts.STEPS_SYSTEM, prompt: prompts.stepsPrompt(details, files, ctx.transcript, req.request, { summary, youWillBuild, objectives, prerequisites }) };
-  const reply = await timed(t, job.speeds(), job.saveSpeed, `steps@${req.model}`, 60, writeFraction(job.index, job.total, 0.5, earlier), writeFraction(job.index, job.total, 1, earlier),
+  const reply = await timed(t, job.speeds(), job.saveSpeed, `steps@${req.model}`, 60, half, writeFraction(job.index, job.total, 1, earlier),
     req.request ? askClaude({ ...split, schema: prompts.RequestedSteps }, claude) : askClaude({ ...split, schema: prompts.StepsResult }, claude));
   const planned: { steps: PlannedStep[]; minutes?: number; intro?: Omit<typeof intro, 'title'>; note?: string } = reply.data; // the last three with a request
   const steps = planned.steps.map((s) => ({ ...s, file: normalizePath(s.file) }));
@@ -426,13 +461,15 @@ async function planAndAssemble(
   const requestNote = [planned.note?.trim(), fitted.note].filter(Boolean).join(' ');
   if (req.request) job.o.log(`Lesson request: ${minutes ? `${minutes} minutes; ` : ''}${requestNote || 'no note.'}`);
   const evidence = (['captions', 'speech', 'screen'] as EvidenceKind[]).filter((k) => k === 'screen' ? !!ctx.screen : k === 'speech' ? !!ctx.evidence.speech : !!ctx.evidence.captions);
-  const { project, scored, repairs } = assembleProject({
+  const { project, scored, repairs, mistakes } = assembleProject({
     id: sel.id,
     folder: sel.folder,
     timeRange: sel.range && Number.isFinite(sel.range[1]) ? sel.range : undefined,
     intro: { ...(planned.intro ?? intro), title: sel.count > 1 ? sel.title : title },
     gaps,
+    notes: job.notes,
     files,
+    check,
     plan: { steps: fitted.plan },
     durationSec: job.src.durationSec,
     evidence,
@@ -442,12 +479,13 @@ async function planAndAssemble(
     requestNote,
   });
   repairs.forEach((r) => job.o.log(`Repaired: ${r}`));
-  return { project, files, problems: problemsOf(scored) };
+  return { project, files, problems: problemsOf(scored, mistakes), mistakes };
 }
 
-/** Lists what a repair pass should fix: lines that differ from the screen, and names that look guessed. */
-function problemsOf(scored: ReturnType<typeof scoreProject>): string[] {
-  const problems = scored.differences.map((d) => `${d.file} line ${d.line}: the lesson has \`${d.lesson}\` but the video shows \`${d.screen}\`.`);
+/** Lists what a repair pass should fix: mistakes in the code, lines that differ from the screen, and names that look guessed. */
+function problemsOf(scored: ReturnType<typeof scoreProject>, mistakes: string[]): string[] {
+  const problems = mistakes.map((m) => `The code has a mistake: ${m}`);
+  problems.push(...scored.differences.map((d) => `${d.file} line ${d.line}: the lesson has \`${d.lesson}\` but the video shows \`${d.screen}\`.`));
   if (scored.unsaid.length) problems.push(`These names were never said aloud or seen on screen, so they may be guesses: ${scored.unsaid.slice(0, 40).join(', ')}.`);
   return problems;
 }
@@ -466,30 +504,9 @@ async function timed<T>(t: Tracker, speeds: Speeds, save: (key: string, seconds:
   return result;
 }
 
-/** Throws a friendly error unless the video builds or teaches plain HTML, CSS and JavaScript. */
-function rejectUnsupported(v: prompts.VerifyResult): void {
-  if (v.kind === 'neither') throw new UserError(`This doesn’t look like a coding tutorial. ${v.reason}`);
-  const what = v.kind === 'concepts' ? 'video' : 'tutorial';
-  const languages = v.languages.map((l) => l.toLowerCase().trim()).map((l) => (l === 'js' ? 'javascript' : l)).filter((l) => !NOT_A_LANGUAGE.has(l));
-  const unsupported = languages.filter((l) => !SUPPORTED.has(l));
-  if (!languages.length) throw new UserError(`I couldn’t tell which language this ${what} is about. ${v.reason}`);
-  if (unsupported.length) throw new UserError(`This ${what} is about ${list(unsupported)}. Supported for now: HTML, CSS and JavaScript.`);
-  if (v.needsBuildTools) {
-    if (v.kind === 'concepts') throw new UserError(`This video is about ${v.frameworks.length ? list(v.frameworks) : 'code that needs build tools'}. Supported for now: plain HTML, CSS and JavaScript.`);
-    const uses = v.frameworks.length ? ` (${list(v.frameworks)})` : '';
-    throw new UserError(`This tutorial needs build tools${uses}. For now, only plain HTML, CSS and JavaScript projects are supported.`);
-  }
-}
-
 /** Makes a lesson id that's unique for this build: the source key and the time. */
 function newLessonId(key: string): string {
   return `${key}-${Date.now().toString(36)}`.replace(/[^A-Za-z0-9_.-]/g, '_').slice(0, 80);
-}
-
-/** Joins names as "A", "A and B" or "A, B and C", capitalizing each. */
-function list(items: string[]): string {
-  const names = items.map((s) => s.charAt(0).toUpperCase() + s.slice(1));
-  return names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}` : names[0];
 }
 
 /** Returns a signal that aborts when any of the given signals does (AbortSignal.any needs Node 20). */

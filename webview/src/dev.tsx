@@ -1,15 +1,18 @@
 // Browser preview for `npm run dev:webview`: fakes the VS Code API, then shows a screen chosen by the URL hash:
-// #home (default), #setup (nothing installed), #ready (all installed), #installing, #install-failed, #first-run, #many, #open-lesson, #delete, #duplicate, #repeat, #building, #attempts, #error, #model-error,
+// #home (default), #logos (every language's tag), #setup (nothing installed), #ready (all installed), #installing, #install-failed, #first-run, #many, #open-lesson, #delete, #duplicate, #repeat, #building, #attempts, #error, #model-error,
 // #intro, #request (made with a lesson request), #filled (its code from a skipped part), #lesson, #skipping, #mini, #dialog,
-// and for concept lessons #concepts, #learn, #choice, #short, #short-text, #concepts-done. Short answers are checked here,
-// standing in for Claude.
+// for concept lessons #concepts, #learn, #choice, #short, #short-text, #concepts-done, and for other languages #language (get
+// it?), #language-failed, #without (the big warning), #unchecked (a lesson built without its language), #run, #run-ask,
+// #run-done. Short answers are checked here, standing in for Claude.
 // Not part of the extension build.
 import concepts from '../../fixtures/lessons/sample-concepts.json';
 import sample from '../../fixtures/lessons/sample-todo.json';
 import { answerMatches } from '../../shared/answers';
+import { LANGUAGE_TABLE } from '../../shared/languages';
 import { readLesson, type Given, type Lesson } from '../../shared/lesson';
 import type { BuildStatus, HomeData, SetupItem, ToWebview } from '../../shared/messages';
 import { newProgress, recordHint, recordShown, recordTry, type Progress } from '../../shared/progress';
+import { languageDialog, runDialog, withoutDialog } from '../../src/code/popups';
 import type { View } from './App';
 
 const lesson = readLesson(sample);
@@ -57,10 +60,14 @@ const home: HomeData = {
   options: { model: 'opus', minimum: 90, screenCheck: true, request: '', tries: 2, hints: true },
   projectsFolder: 'C:\\Users\\you\\Documents\\Learn to Code',
   checkedModels: { opus: 'claude-opus-5-5' },
-  active: [{ path: 'a', title: 'Stopwatch App', channel: 'Bro Code', status: 'active', step: 22, steps: 64, skipped: 0, projectsDone: 0, projectsTotal: 1, skipping: true, lastOpenedAt: now, hasHtml: true }],
+  active: [
+    { path: 'a', title: 'Stopwatch App', channel: 'Bro Code', status: 'active', step: 22, steps: 64, skipped: 0, projectsDone: 0, projectsTotal: 1, skipping: true, languages: ['javascript', 'css', 'html'], lastOpenedAt: now, hasHtml: true },
+    { path: 'd', title: 'Pointers are easy! 👈', kind: 'concepts', channel: 'Bro Code', status: 'active', step: 4, steps: 33, skipped: 0, projectsDone: 0, projectsTotal: 1, languages: ['c'], lastOpenedAt: now, hasHtml: false },
+    { path: 'e', title: 'A language that isn’t in the table', kind: 'concepts', channel: 'Fireship', status: 'active', step: 0, steps: 20, skipped: 0, projectsDone: 0, projectsTotal: 1, languages: ['Gleam'], lastOpenedAt: now, hasHtml: false },
+  ],
   completed: [
-    { path: 'b', title: 'Number Guessing Game', channel: 'Bro Code', status: 'completed', step: 19, steps: 19, skipped: 12, projectsDone: 1, projectsTotal: 1, lastOpenedAt: now, completedAt: '2026-11-22T10:00:00Z', hasHtml: true },
-    { path: 'c', title: 'Learn CSS flexbox in 10 minutes!', kind: 'concepts', channel: 'Bro Code', status: 'completed', step: 24, steps: 24, skipped: 0, projectsDone: 1, projectsTotal: 1, lastOpenedAt: now, completedAt: '2026-11-30T10:00:00Z', hasHtml: true },
+    { path: 'b', title: 'Number Guessing Game', channel: 'Bro Code', status: 'completed', step: 19, steps: 19, skipped: 12, projectsDone: 1, projectsTotal: 1, lastOpenedAt: now, languages: ['python'], completedAt: '2026-11-22T10:00:00Z', hasHtml: false },
+    { path: 'c', title: 'Learn CSS flexbox in 10 minutes!', kind: 'concepts', channel: 'Bro Code', status: 'completed', step: 24, steps: 24, skipped: 0, projectsDone: 1, projectsTotal: 1, lastOpenedAt: now, languages: ['css', 'html'], completedAt: '2026-11-30T10:00:00Z', hasHtml: true },
   ],
 };
 const status: BuildStatus = {
@@ -92,6 +99,17 @@ const many: HomeData = {
   active: Array.from({ length: 7 }, (_, i) => ({ ...home.active[0], path: `a${i}`, title: `Unfinished lesson ${i + 1}`, step: i * 3 })),
   completed: Array.from({ length: 12 }, (_, i) => ({ ...home.completed[0], path: `b${i}`, title: `Finished lesson ${i + 1}` })),
 };
+// Every language in the table, three on a card.
+const logos: HomeData = {
+  ...home,
+  active: Array.from({ length: Math.ceil(LANGUAGE_TABLE.length / 3) }, (_, i) => ({
+    ...home.active[0],
+    path: `l${i}`,
+    title: `Languages ${i * 3 + 1} to ${i * 3 + 3}`,
+    languages: LANGUAGE_TABLE.slice(i * 3, i * 3 + 3).map((l) => l.id),
+  })),
+  completed: [{ ...home.completed[0], languages: ['typescript', 'sql', 'html', 'css', 'json'] }],
+};
 const mini = { ...lesson, title: '3 JavaScript Projects', projects: [0, 1].map((i) => ({ ...lesson.projects[0], id: `p${i + 1}`, folder: `Project ${i + 1}`, title: ['To-Do List', 'Counter'][i] })) };
 
 const missingItems: SetupItem[] = [
@@ -109,6 +127,40 @@ const missingItems: SetupItem[] = [
   { id: 'whisper', name: 'Whisper', use: 'turns speech into text', ok: false, required: true, commands: [], links: [{ label: 'Model', url: 'https://huggingface.co/ggerganov/whisper.cpp' }] },
 ];
 const installing = ['Claude Code login', 'Agent Reach'];
+
+// A lesson in C, built without C, and what its popups are about.
+const inC = structuredClone(lesson);
+Object.assign(inC, { title: 'Guessing game in C', channel: 'Bro Code', source: { kind: 'youtube', videoId: 'Hi-Ul47t3nQ', url: 'https://www.youtube.com/watch?v=Hi-Ul47t3nQ' } });
+inC.projects[0] = {
+  ...inC.projects[0],
+  title: 'Guessing game',
+  languages: ['c'],
+  files: [{ path: 'main.c', language: 'c' }],
+  steps: [
+    { id: 1, type: 'new_file', file: 'main.c', code: '#include <stdio.h>\n\nint main(void) {\n}', explanation: 'Every C program starts in main.' },
+    { id: 2, type: 'add', file: 'main.c', anchor: { afterLine: 3 }, code: '    int guess = 0;', explanation: 'A variable for the guess.' },
+    { id: 3, type: 'add', file: 'main.c', anchor: { afterLine: 4 }, code: '    printf("Your guess: ");\n    scanf("%d", &guess);', explanation: 'Ask for a number, and read it.' },
+  ],
+  finalProject: { 'main.c': '#include <stdio.h>\n\nint main(void) {\n    int guess = 0;\n    printf("Your guess: ");\n    scanf("%d", &guess);\n}\n' },
+  confidence: { ...inC.projects[0].confidence, unchecked: ['c'], missing: ['c'] },
+};
+const inCAt = newProgress(inC, false, 'p1', now);
+inCAt.projects.p1 = { ...inCAt.projects.p1, index: 2, reached: 2 };
+const inCDone = structuredClone(inCAt);
+inCDone.projects.p1 = { ...inCDone.projects.p1, index: 3, reached: 3, completedAt: now };
+const chainC = { languages: ['c', 'cpp'], programs: ['gcc.exe'] };
+const downloadC = [{ step: 'gcc' as const, mb: 77, disk: 320, from: 'w64devkit, from GitHub' }];
+const askingC: BuildStatus = {
+  ...status,
+  stages: [...status.stages.slice(0, 2), { id: 'language', label: 'Get C' }, ...status.stages.slice(2)],
+  stage: 'language',
+  percent: 12,
+  message: 'Waiting for your answer about C…',
+  minimum: undefined,
+  attempts: [],
+  best: undefined,
+  etaAt: undefined,
+};
 
 const screens: Record<string, ToWebview[]> = {
   home: [{ type: 'home', data: home }],
@@ -146,6 +198,7 @@ const screens: Record<string, ToWebview[]> = {
   ],
   'first-run': [{ type: 'home', data: { ...home, active: [], completed: [] } }],
   many: [{ type: 'home', data: many }],
+  logos: [{ type: 'home', data: logos }],
   'open-lesson': [{ type: 'home', data: many, scrollTo: 'continue' }],
   delete: [
     { type: 'home', data: home },
@@ -178,10 +231,17 @@ const screens: Record<string, ToWebview[]> = {
   choice: [{ type: 'lesson', lesson: conceptLesson, progress: conceptAt(8) }], // step 9
   short: [{ type: 'lesson', lesson: conceptLesson, progress: conceptAt(9) }], // step 10, a code answer
   'short-text': [{ type: 'lesson', lesson: conceptLesson, progress: conceptAt(13) }], // step 14, a written answer
+  language: [{ type: 'progress', status: askingC }, { type: 'dialog', dialog: languageDialog(chainC, downloadC, 'C', 'lesson') }],
+  'language-failed': [{ type: 'progress', status: askingC }, { type: 'dialog', dialog: languageDialog(chainC, downloadC, 'C', 'lesson', 'The download didn’t work: The download failed (curl exit code 6). Check the internet connection.') }],
+  without: [{ type: 'progress', status: askingC }, { type: 'dialog', dialog: withoutDialog(downloadC, 'C') }],
+  unchecked: [{ type: 'intro', lesson: inC }],
+  run: [{ type: 'lesson', lesson: inC, progress: inCAt }],
+  'run-ask': [{ type: 'lesson', lesson: inC, progress: inCAt }, { type: 'dialog', dialog: runDialog() }],
 };
 // Screens no message leads to directly, set once the app has loaded.
 const views: Record<string, View> = {
   'concepts-done': { screen: 'complete', lesson: conceptLesson, progress: conceptsDone, projectId: 'p1' },
+  'run-done': { screen: 'complete', lesson: inC, progress: inCDone, projectId: 'p1' },
 };
 
 /** Stands in for Claude: checks a short answer of the concept sample on this computer, after a short wait. */

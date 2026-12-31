@@ -1,5 +1,6 @@
 import { useMemo, useRef, useState } from 'react';
 import { checkTyped } from '../../../shared/codeCheck';
+import { indentUnitOf, mainLanguage, runLanguage } from '../../../shared/languages';
 import type { Lesson, Project, Step, Topic } from '../../../shared/lesson';
 import { formatTime, lessonVideoId, type BuildStatus } from '../../../shared/messages';
 import { questionSettings, stepResult, type Progress } from '../../../shared/progress';
@@ -21,7 +22,7 @@ type Props = {
   onChecked(stepId: number, ok: boolean): void; // a check of typed code, or an answer to a question
   onHint(stepId: number): void;
   onShown(stepId: number): void; // a question's answer was shown because its tries ran out
-  onPassed(): void;
+  onPassed(wait?: number): void; // wait: how many milliseconds the step goes on showing
   onJump(target: number): void;
   onProject(id: string): void;
   onSaveExit(): void;
@@ -42,6 +43,7 @@ export function LessonScreen({ lesson, progress, pending, background, previewOpe
   const skipped = at?.skipped.length ?? 0;
   const multi = lesson.projects.length > 1 || pending.length > 0;
   const firstVisible = project.steps.findIndex((s) => s.id === project.firstVisibleStep);
+  const canRun = !!runLanguage(project) && project.steps.slice(0, index).some(isCodeStep);
   const canPreview = !!mainHtmlFile(project.files) && (firstVisible >= 0 ? index > firstVisible : index > 0);
 
   return (
@@ -62,8 +64,8 @@ export function LessonScreen({ lesson, progress, pending, background, previewOpe
                       {progress.projects[p.id]?.completedAt ? ' ✓' : ''}
                     </option>
                   ))}
-                  {pending.map((title) => (
-                    <option key={title} disabled>
+                  {pending.map((title, i) => (
+                    <option key={i} disabled>
                       {title} (still building)
                     </option>
                   ))}
@@ -79,6 +81,11 @@ export function LessonScreen({ lesson, progress, pending, background, previewOpe
             {(canPreview || previewOpen) && (
               <button className="secondary" onClick={() => send({ type: previewOpen ? 'closePreview' : 'showPreview' })}>
                 {previewOpen ? 'Close preview' : 'Show preview'}
+              </button>
+            )}
+            {canRun && (
+              <button className="secondary" title="Runs the code of the steps you’ve finished, in a terminal" onClick={() => send({ type: 'run' })}>
+                Run
               </button>
             )}
             <button className="secondary" onClick={onSaveExit}>
@@ -125,7 +132,7 @@ function QuestionStep({ lesson, project, step, progress, onChecked, onHint, onSh
       lessonId={lesson.id}
       step={step}
       title={stepTitle(step, project.topics)}
-      language={step.question?.language ?? project.languages[0] ?? 'javascript'}
+      language={step.question?.language ?? mainLanguage(project)}
       settings={questionSettings(progress)}
       result={at ? stepResult(at, step.id) : { tries: 0, wrong: 0, hints: 0 }}
       takeFocus={takeFocus}
@@ -137,14 +144,14 @@ function QuestionStep({ lesson, project, step, progress, onChecked, onHint, onSh
       onTry={(right) => onChecked(step.id, right)}
       onHint={() => onHint(step.id)}
       onShown={() => onShown(step.id)}
-      onContinue={onPassed}
+      onContinue={() => onPassed()}
     />
   );
 }
 
-/** Returns true if a new step should take focus: not when it was reached with the keyboard on the progress bar, so the arrow keys keep working. */
+/** Returns true if a new step should take focus: not when it was reached with the keyboard on the progress bar or in the project menu, so the arrow keys keep working. */
 function useTakeFocus(): boolean {
-  const [take] = useState(() => !document.activeElement?.matches('[role="slider"]:focus-visible'));
+  const [take] = useState(() => !document.activeElement?.matches('[role="slider"]:focus-visible, select:focus-visible'));
   return take;
 }
 
@@ -164,7 +171,7 @@ function SkipControls({ steps, topics, index, onJump }: { steps: Step[]; topics?
   const [typed, setTyped] = useState('');
   const go = () => {
     const n = Number(typed);
-    if (Number.isInteger(n) && n >= 1 && n <= steps.length) onJump(n - 1);
+    if (Number.isInteger(n) && n >= 1 && n <= steps.length && n - 1 !== index) onJump(n - 1);
     setTyped('');
   };
   return (
@@ -189,7 +196,7 @@ function SkipControls({ steps, topics, index, onJump }: { steps: Step[]; topics?
             Go
           </button>
         </form>
-        <button className="secondary" onClick={() => onJump(index + 1)}>
+        <button key={index + 1 >= steps.length ? 'end' : 'skip'} className="secondary" onClick={() => onJump(index + 1)}>
           {index + 1 >= steps.length ? 'Skip to the end' : 'Skip →'}
         </button>
       </div>
@@ -258,7 +265,7 @@ function Scrubber({ steps, topics, index, onJump }: { steps: Step[]; topics?: To
       <div className="scrubber-fill" style={{ width: `${knob * 100}%` }} />
       <div className="scrubber-knob" style={{ left: `${knob * 100}%` }} />
       {shown !== null && (
-        <div className="scrubber-tip" style={{ left: `${tipAt * 100}%` }}>
+        <div className="scrubber-tip" style={{ left: `${tipAt * 100}%`, transform: `translateX(${tipAt * -100}%)` }}>
           Step {shown + 1}: {stepTitle(steps[shown], topics)}
         </div>
       )}
@@ -270,12 +277,13 @@ function Scrubber({ steps, topics, index, onJump }: { steps: Step[]; topics?: To
  * One code, learn or explain step: the step card (explanation, code to type, video link, notes; a learn card's "Heads
  * up"), then the typing editor and Check, or Continue.
  */
-function StepView({ lesson, project, index, onChecked, onPassed }: { lesson: Lesson; project: Project; index: number; onChecked(stepId: number, ok: boolean): void; onPassed(): void }) {
+function StepView({ lesson, project, index, onChecked, onPassed }: { lesson: Lesson; project: Project; index: number; onChecked(stepId: number, ok: boolean): void; onPassed(wait?: number): void }) {
   const step = project.steps[index];
-  const language = project.files.find((f) => f.path === step.file)?.language ?? 'javascript';
+  const language = project.files.find((f) => f.path === step.file)?.language ?? '';
   const context = useMemo(() => (isCodeStep(step) ? { ...stepContext(project.steps, index), filled: filledLines(project.steps, index) } : null), [project, index, step]);
   const editor = useRef<TypingEditorHandle>(null);
   const passed = useRef(false);
+  const counted = useRef(context?.current.join('\n') ?? ''); // the last text that was counted: checking it again, or before typing, isn't one more mistake
   const [feedback, setFeedback] = useState<Feedback>(null);
   const takeFocus = useTakeFocus();
   // A topic's "Heads up" note goes on its learn card, the topic's first step.
@@ -284,16 +292,18 @@ function StepView({ lesson, project, index, onChecked, onPassed }: { lesson: Les
   /** Checks the typed code: a match moves to the next step, a mismatch marks the first wrong character. */
   const check = () => {
     if (passed.current || !editor.current) return;
-    const result = checkTyped(editor.current.typed(), step.code ?? '', language);
-    onChecked(step.id, result.ok);
+    const typed = editor.current.typed();
+    const result = checkTyped(typed, step.code ?? '', language);
+    if (result.ok || (typed.trim() && typed !== counted.current)) onChecked(step.id, result.ok);
+    counted.current = typed;
     if (!result.ok) {
       editor.current.markError(result.offset);
       setFeedback({ kind: 'fail', text: result.message });
       return;
     }
     passed.current = true;
-    setFeedback({ kind: 'pass', text: result.lenient ? 'Correct! Small style differences (spacing, quote style, a missing ;) are fine.' : 'Correct! Nice work.' });
-    setTimeout(onPassed, result.lenient ? 1600 : 800);
+    setFeedback({ kind: 'pass', text: result.lenient ? 'Correct! Small differences in style, such as spacing, are fine.' : 'Correct! Nice work.' });
+    onPassed(result.lenient ? 1600 : 800);
   };
 
   /** Explains why an edit was blocked: pasting/dropping, or typing outside the highlighted lines. */
@@ -316,8 +326,8 @@ function StepView({ lesson, project, index, onChecked, onPassed }: { lesson: Les
         {step.code && <ReferenceCode code={step.code} language={language} />}
         {!!step.differs?.length && (
           <div className="warning">
-            {step.differs.map((d) => (
-              <p key={d.lesson}>
+            {step.differs.map((d, i) => (
+              <p key={i}>
                 ⚠ The video shows <code>{d.screen}</code> here.
               </p>
             ))}
@@ -348,6 +358,7 @@ function StepView({ lesson, project, index, onChecked, onPassed }: { lesson: Les
             after={context.after}
             filled={context.filled}
             indent={/^[ \t]*/.exec(step.code ?? '')![0]}
+            unit={indentUnitOf(project.finalProject[step.file!] ?? '', language)}
             language={language}
             autoFocus={takeFocus}
             onCheck={check}
@@ -366,7 +377,7 @@ function StepView({ lesson, project, index, onChecked, onPassed }: { lesson: Les
         </>
       ) : (
         <div className="check-row">
-          <button className="primary" autoFocus={takeFocus} onClick={onPassed}>
+          <button className="primary" autoFocus={takeFocus} onClick={() => onPassed()}>
             Continue
           </button>
         </div>

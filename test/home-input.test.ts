@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { readLesson } from '../shared/lesson';
 import { replay } from '../shared/replay';
-import { pageCount, parseMinimum, parsePage, parseTries } from '../webview/src/homeInput';
+import { nextIndex, pageCount, parseMinimum, parsePage, parseTries } from '../webview/src/homeInput';
 import { shuffled } from '../webview/src/shuffle';
 import sample from '../fixtures/lessons/sample-todo.json';
 
@@ -14,6 +14,17 @@ describe('Home pages of 5', () => {
     expect(parsePage('2', 4)).toBe(1);
     expect(parsePage(' 4 ', 4)).toBe(3);
     for (const bad of ['0', '5', '', 'two', '1.5', '-1']) expect(parsePage(bad, 4)).toBeUndefined();
+  });
+});
+
+describe('arrow keys in menus, lists and options', () => {
+  it('goes round and round, and to both ends', () => {
+    expect([nextIndex('ArrowDown', 0, 3), nextIndex('ArrowDown', 2, 3), nextIndex('ArrowUp', 0, 3), nextIndex('ArrowUp', 2, 3), nextIndex('Home', 2, 3), nextIndex('End', 0, 3)]).toEqual([1, 0, 2, 1, 0, 2]);
+  });
+
+  it('starts at an end when nothing has the focus yet, and leaves other keys and empty lists alone', () => {
+    expect([nextIndex('ArrowDown', -1, 3), nextIndex('ArrowUp', -1, 3)]).toEqual([0, 2]);
+    expect([nextIndex('Tab', 0, 3), nextIndex('Enter', 0, 3), nextIndex('ArrowDown', -1, 0)]).toEqual([undefined, undefined, undefined]);
   });
 });
 

@@ -1,8 +1,10 @@
 // A question step: multiple choice is checked here, a short answer by Claude. Wrong
 // answers use up tries; when they run out, the answer is shown. Hint, when the lesson allows hints.
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
+import { indentUnitOf } from '../../../shared/languages';
 import type { ChoiceQuestion, Language, ShortQuestion, Step } from '../../../shared/lesson';
 import { triesLeft, type QuestionSettings, type StepResult } from '../../../shared/progress';
+import { lostFocus, nextIndex } from '../homeInput';
 import { ReferenceCode } from '../editor/ReferenceCode';
 import { TypingEditor, type TypingEditorHandle } from '../editor/TypingEditor';
 import { shuffled } from '../shuffle';
@@ -88,7 +90,7 @@ function ChoiceCard(props: QuestionProps & { question: ChoiceQuestion }) {
   // one instead (the button's own click). Other buttons and text boxes handle their keys themselves.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (s.done || e.ctrlKey || e.metaKey || e.altKey) return;
+      if (s.done || e.ctrlKey || e.metaKey || e.altKey || document.querySelector('.dialog')) return;
       const target = e.target as HTMLElement | null;
       if (target?.closest('input, textarea, select, .cm-editor')) return;
       const n = Number(e.key);
@@ -100,7 +102,7 @@ function ChoiceCard(props: QuestionProps & { question: ChoiceQuestion }) {
         document.querySelector<HTMLElement>(`.choice[data-option="${i}"]`)?.focus();
       } else if (e.key === 'Enter' && picked !== null) {
         const option = target?.closest<HTMLElement>('.choice');
-        if (option ? Number(option.dataset.option) !== picked : target?.closest('button, a')) return;
+        if (option ? Number(option.dataset.option) !== picked : target?.closest('button, a, summary')) return;
         e.preventDefault();
         check();
       }
@@ -109,9 +111,25 @@ function ChoiceCard(props: QuestionProps & { question: ChoiceQuestion }) {
     return () => window.removeEventListener('keydown', onKey);
   });
 
+  // A wrong option can't be picked again, which takes the focus from it: the next answer starts at the first one left.
+  useEffect(() => {
+    if (crossed.length && !s.done && lostFocus()) document.querySelector<HTMLElement>('.choice:not(:disabled)')?.focus();
+  }, [crossed, s.done]);
+
+  /** Picks the next or previous option that's left with the arrow keys, as in any group of radio buttons. */
+  const onArrow = (e: ReactKeyboardEvent) => {
+    if (e.ctrlKey || e.metaKey || e.altKey || s.done) return;
+    const left = order.filter((i) => !crossed.includes(i));
+    const to = nextIndex(e.key, left.indexOf(Number((e.target as HTMLElement).closest<HTMLElement>('.choice')?.dataset.option)), left.length);
+    if (to === undefined) return;
+    e.preventDefault();
+    setPicked(left[to]);
+    document.querySelector<HTMLElement>(`.choice[data-option="${left[to]}"]`)?.focus();
+  };
+
   return (
     <QuestionFrame props={props} s={s} canCheck={picked !== null} onCheck={check} answer={<strong>{q.options[q.answer].text}</strong>}>
-      <div className="choices" role="radiogroup" aria-label="Answers">
+      <div className="choices" role="radiogroup" aria-label="Answers" onKeyDown={onArrow}>
         {order.map((i, n) => {
           const isCrossed = crossed.includes(i);
           const isRight = s.done && i === q.answer;
@@ -148,9 +166,14 @@ function ShortCard(props: QuestionProps & { question: ShortQuestion }) {
   const [text, setText] = useState('');
   const [offline, setOffline] = useState<string | undefined>();
   const editor = useRef<TypingEditorHandle>(null);
+  const input = useRef<HTMLInputElement>(null);
   const mounted = useRef(true);
   useEffect(() => () => void (mounted.current = false), []);
   const code = q.answerType === 'code';
+  // After a wrong answer, the next one can be typed at once: Check, turned off meanwhile, may have had the focus.
+  useEffect(() => {
+    if (s.phase === 'asking' && s.feedback?.kind === 'fail' && lostFocus()) (code ? editor : input).current?.focus();
+  }, [s.phase]);
 
   /** Sends the answer to be checked and shows the verdict (unless the learner has moved to another step meanwhile). */
   const check = async () => {
@@ -159,6 +182,7 @@ function ShortCard(props: QuestionProps & { question: ShortQuestion }) {
     if (!answer) return s.setFeedback({ kind: 'info', text: 'Type your answer first, then press Check.' });
     s.setPhase('checking');
     s.setFeedback(null);
+    setOffline(undefined);
     const verdict = await checkAnswer(props.step.id, answer, q, props.language);
     if (!mounted.current) return;
     setOffline(verdict.offline);
@@ -176,6 +200,7 @@ function ShortCard(props: QuestionProps & { question: ShortQuestion }) {
           current={[]}
           after={[]}
           indent=""
+          unit={indentUnitOf(q.code ?? '', props.language)}
           language={props.language}
           autoFocus={props.takeFocus && !s.done}
           onCheck={() => void check()}
@@ -184,10 +209,12 @@ function ShortCard(props: QuestionProps & { question: ShortQuestion }) {
         />
       ) : (
         <input
+          ref={input}
           className="answer-input"
           type="text"
           value={text}
-          disabled={s.phase !== 'asking'}
+          disabled={s.done}
+          readOnly={s.phase === 'checking'} // which, unlike disabled, keeps the focus
           autoFocus={props.takeFocus && !s.done}
           aria-label="Your answer"
           placeholder="Type your answer"
@@ -218,6 +245,10 @@ function QuestionFrame({ props, s, canCheck, onCheck, answer, children }: { prop
   const q = step.question!;
   const left = triesLeft(settings, result);
   const hintShown = result.hints > 0;
+  // The Hint button is gone once it's used, and the focus with it: back to the answer.
+  useEffect(() => {
+    if (hintShown && !s.done && lostFocus()) (document.querySelector<HTMLElement>('.choice.picked') ?? document.querySelector<HTMLElement>('.choice:not(:disabled), .answer-input, .question-card .cm-content'))?.focus();
+  }, [hintShown]);
   return (
     <section className="step-card question-card" aria-labelledby="step-title">
       <h2 id="step-title">{props.title}</h2>
@@ -225,7 +256,7 @@ function QuestionFrame({ props, s, canCheck, onCheck, answer, children }: { prop
       {q.code && <ReferenceCode code={q.code} language={props.language} label="Code for this question" />}
       {children}
       {hintShown && !s.done && (
-        <p className="hint-box">
+        <p className="hint-box" role="status">
           <strong>Hint:</strong> {q.hint}
         </p>
       )}
